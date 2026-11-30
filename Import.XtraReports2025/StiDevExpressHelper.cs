@@ -189,6 +189,10 @@ namespace Stimulsoft.Report.Import
                     case "FilterString":
                         levelFilter = node.Value;
                         break;
+
+                    case "Borders":
+                        reportBorderSide = BorderSide(node.Value);
+                        break;
                 }
             }
 
@@ -440,10 +444,10 @@ namespace Stimulsoft.Report.Import
                         TextBrush = component.TextBrush,
                         HorAlignment = component.HorAlignment,
                         VertAlignment = component.VertAlignment,
-                        AllowUseVertAlignment = true,
-                        AllowUseHorAlignment = true,
                         Border = component.Border
                     };
+
+                    SetStyleFlags(node, style);
 
                     if (!string.IsNullOrEmpty(style.Name))
                         styles[style.Name] = style;
@@ -455,7 +459,7 @@ namespace Stimulsoft.Report.Import
 
         private void ProcessStyle(XmlNode baseNode, StiText component)
         {
-            var borderSide = StiBorderSides.All;
+            var borderSide = StiBorderSides.None;
             var borderColor = Color.Black;
             var borderWidth = 1f;
             var borderDashStyle = StiPenStyle.Solid;
@@ -543,7 +547,7 @@ namespace Stimulsoft.Report.Import
             var bandItemLayout = "Across";
             var backColor = Color.Transparent;
             var foreColor = Color.Black;
-            var borderSide = StiBorderSides.All;
+            var borderSide = StiBorderSides.None;
             var borderColor = Color.Black;
             var borderWidth = 1f;
             var borderDashStyle = StiPenStyle.Solid;
@@ -608,6 +612,13 @@ namespace Stimulsoft.Report.Import
                         font = ParseFont(node.Value);
                         break;
                 }
+            }
+
+            // the borders of the report go to the controls of a band which has no borders of its own
+            if (!isBorderInside && reportBorderSide != StiBorderSides.None)
+            {
+                borderSide = reportBorderSide;
+                isBorderInside = true;
             }
 
             var border = new StiBorder(borderSide, borderColor, borderWidth, borderDashStyle);
@@ -1694,7 +1705,7 @@ namespace Stimulsoft.Report.Import
             var locationFloat = "";
             var padding = "";
             var isChecked = "false";
-            var borderSide = StiBorderSides.All;
+            var borderSide = StiBorderSides.None;
             var borderColor = Color.Black;
             var borderWidth = 1f;
             var borderDashStyle = StiPenStyle.Solid;
@@ -1999,11 +2010,6 @@ namespace Stimulsoft.Report.Import
         {
             StiText component = new StiText();
 
-            var style = report.Styles[styleName];
-
-            if (style != null)
-                style.SetStyleToComponent(component);
-
             component.Name = CheckComponentName(itemName);
             component.CanGrow = true;
             component.CanShrink = false;
@@ -2016,23 +2022,19 @@ namespace Stimulsoft.Report.Import
 
             component.Text = text;
 
-            if (isBorderNeedChange || style == null)
-                component.Border = border;
-
-            if (isBackColorNeedChange || style == null)
-                component.Brush = new StiSolidBrush(backColor);
-
-            if (isForeColorNeedChange || style == null)
-                component.TextBrush = new StiSolidBrush(foreColor);
-
-            if (isFontNeedChange || style == null)
-                component.Font = font;
+            // the values of the control itself or of its parents, the style goes over them
+            component.Border = border;
+            component.Brush = new StiSolidBrush(backColor);
+            component.TextBrush = new StiSolidBrush(foreColor);
+            component.Font = font;
 
             if (!string.IsNullOrEmpty(textAlignment))
             {
                 TextHorizontalAlignment(component, textAlignment);
                 VerticalAlignment(component, textAlignment);
             }
+
+            ApplyControlStyle(baseNode, component, styleName);
 
             ClientRectangle(locationFloat, sizeF, component);
 
@@ -2793,6 +2795,9 @@ namespace Stimulsoft.Report.Import
 
                 rowTop = rowBottom;
             }
+
+            if (rowsCount == 1)
+                SetRowGrowing(tablePanel);
 
             container.Components.Add(tablePanel);
         }

@@ -646,18 +646,24 @@ namespace Stimulsoft.Report.Import
                     return $"{source.Name}.{relationName}{inner.Substring(objectSource.Name.Length)}";
                 }
 
-                // an old binding writes the member of the source before the field: "Products.ProductName"
-                var memberSource = FindMemberSource(source, first);
-                if (memberSource != null)
-                    return ResolveColumn(memberSource, rest);
+                // An old binding writes the member of the source before the field, "Products.ProductName", and
+                // an expression can write the whole path from the root of the data: "data.items.rate".
+                for (var index = path.LastIndexOf('.'); index > 0; index = path.LastIndexOf('.', index - 1))
+                {
+                    var memberSource = FindMemberSource(source, path.Substring(0, index));
+                    var reference = memberSource != null ? ResolveColumn(memberSource, path.Substring(index + 1)) : null;
+
+                    if (reference != null)
+                        return reference;
+                }
             }
 
             if (source.Columns.Count == 0)
                 openSources.Add(source.Name);
 
-            // The schema of a query in the file can be older than the query: a field which an expression names
-            // is still a column of the query.
-            var isQueryColumn = source is StiSqlSource && path.IndexOf('.') < 0;
+            // The schema of a source in the file can be older than its data, and the schema of a JSON source
+            // can miss a part of the properties: a field which an expression names is still a column.
+            var isQueryColumn = path.IndexOf('.') < 0;
 
             if (!allowNewColumns || (!openSources.Contains(source.Name) && !isQueryColumn))
                 return null;

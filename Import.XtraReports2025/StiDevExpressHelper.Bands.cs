@@ -303,6 +303,14 @@ namespace Stimulsoft.Report.Import
             var sortedHeaders = headers.OrderByDescending(GetBandLevel).ToList();
             var sortedFooters = footers.OrderBy(GetBandLevel).ToList();
 
+            // Only the header which stands right before the rows is kept with the first row. The engine moves
+            // an outer header with this flag to the next page together with the headers below it, and the
+            // first page stays empty.
+            for (var index = 0; index < sortedHeaders.Count - 1; index++)
+            {
+                sortedHeaders[index].KeepGroupHeaderTogether = false;
+            }
+
             headers.Clear();
             headers.AddRange(sortedHeaders);
             footers.Clear();

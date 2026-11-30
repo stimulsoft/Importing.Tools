@@ -31,6 +31,7 @@ using Stimulsoft.Base.Drawing;
 using Stimulsoft.Report.BarCodes;
 using Stimulsoft.Report.Components;
 using Stimulsoft.Report.Dictionary;
+using Stimulsoft.Report.Styles;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -52,6 +53,8 @@ namespace Stimulsoft.Report.Import
         #region Fields
         // the reference of a formatting rule -> its node
         private Dictionary<string, XmlNode> formattingRules = new Dictionary<string, XmlNode>();
+        // the borders of the report: a control without its own borders takes the borders of its parent
+        private StiBorderSides reportBorderSide = StiBorderSides.None;
         #endregion
 
         #region Methods.Conditions
@@ -472,6 +475,66 @@ namespace Stimulsoft.Report.Import
         }
         #endregion
 
+        #region Methods.Styles
+        /// <summary>
+        /// A style changes only the properties which it defines.
+        /// </summary>
+        private static void SetStyleFlags(XmlNode node, StiStyle style)
+        {
+            var hasAlignment = node.Attributes["TextAlignment"] != null;
+
+            style.AllowUseBrush = node.Attributes["BackColor"] != null;
+            style.AllowUseTextBrush = node.Attributes["ForeColor"] != null;
+            style.AllowUseFont = node.Attributes["Font"] != null;
+            style.AllowUseHorAlignment = hasAlignment;
+            style.AllowUseVertAlignment = hasAlignment;
+            style.AllowUseBorderSides = node.Attributes["Sides"] != null || node.Attributes["Borders"] != null;
+            style.AllowUseBorderFormatting = node.Attributes["BorderColor"] != null ||
+                node.Attributes["BorderWidth"] != null || node.Attributes["BorderDashStyle"] != null;
+        }
+
+        /// <summary>
+        /// Applies the style of a control over its own values. The StylePriority node of the control names
+        /// the properties which the control keeps in spite of the style.
+        /// </summary>
+        private void ApplyControlStyle(XmlNode controlNode, StiComponent component, string styleName)
+        {
+            var style = string.IsNullOrEmpty(styleName) ? null : report.Styles[styleName] as StiStyle;
+            if (style == null)
+                return;
+
+            var priority = FindChild(controlNode, "StylePriority");
+            if (priority != null)
+            {
+                style = (StiStyle)style.Clone();
+
+                if (IsFalse(priority, "UseFont"))
+                    style.AllowUseFont = false;
+
+                if (IsFalse(priority, "UseBackColor"))
+                    style.AllowUseBrush = false;
+
+                if (IsFalse(priority, "UseForeColor"))
+                    style.AllowUseTextBrush = false;
+
+                if (IsFalse(priority, "UseBorders"))
+                    style.AllowUseBorderSides = false;
+
+                if (IsFalse(priority, "UseBorderColor") || IsFalse(priority, "UseBorderWidth") ||
+                    IsFalse(priority, "UseBorderDashStyle"))
+                    style.AllowUseBorderFormatting = false;
+
+                if (IsFalse(priority, "UseTextAlignment"))
+                {
+                    style.AllowUseHorAlignment = false;
+                    style.AllowUseVertAlignment = false;
+                }
+            }
+
+            style.SetStyleToComponent(component);
+        }
+        #endregion
+
         #region Methods.Controls
         /// <summary>
         /// The styles of the odd and even rows: a data band has such properties, a control gets conditions.
@@ -524,6 +587,22 @@ namespace Stimulsoft.Report.Import
                     cell.Enabled = false;
 
                 ProcessPropertyBindings(rowNode, cell);
+            }
+        }
+
+        /// <summary>
+        /// The cells of a row have one height: when the text of a cell grows, the other cells grow with it.
+        /// It is set for a table of one row, where the height of the table is the height of the row.
+        /// </summary>
+        private static void SetRowGrowing(StiPanel tablePanel)
+        {
+            foreach (StiComponent cell in tablePanel.Components)
+            {
+                cell.GrowToHeight = true;
+
+                var cellPanel = cell as StiPanel;
+                if (cellPanel != null && cellPanel.Components.Count == 1)
+                    cellPanel.Components[0].GrowToHeight = true;
             }
         }
 
@@ -693,8 +772,60 @@ namespace Stimulsoft.Report.Import
             if (text != null)
                 SetTextProperties(node, text);
 
+            var image = component as StiImage;
+            if (image != null)
+                SetImageProperties(node, image);
+
             SetOddEvenStyles(node, component);
             ProcessPropertyBindings(node, component);
+        }
+
+        /// <summary>
+        /// The sizing of a picture which keeps it inside of its bounds, and the alignment of the picture.
+        /// </summary>
+        private static void SetImageProperties(XmlNode node, StiImage image)
+        {
+            var sizing = node.Attributes["Sizing"]?.Value;
+            var alignment = node.Attributes["ImageAlignment"]?.Value ?? string.Empty;
+
+            if (sizing == "Squeeze")
+            {
+                // a picture which is larger than its bounds is made smaller, the proportions are kept
+                image.CanGrow = false;
+                image.Stretch = true;
+                image.AspectRatio = true;
+                image.HorAlignment = StiHorAlignment.Center;
+                image.VertAlignment = StiVertAlignment.Center;
+            }
+            else if (sizing == "Cover")
+            {
+                image.CanGrow = false;
+                image.Stretch = true;
+            }
+            else if (sizing == "CenterImage")
+            {
+                image.CanGrow = false;
+                image.HorAlignment = StiHorAlignment.Center;
+                image.VertAlignment = StiVertAlignment.Center;
+            }
+
+            if (alignment.EndsWith("Left", StringComparison.Ordinal))
+                image.HorAlignment = StiHorAlignment.Left;
+
+            else if (alignment.EndsWith("Center", StringComparison.Ordinal))
+                image.HorAlignment = StiHorAlignment.Center;
+
+            else if (alignment.EndsWith("Right", StringComparison.Ordinal))
+                image.HorAlignment = StiHorAlignment.Right;
+
+            if (alignment.StartsWith("Top", StringComparison.Ordinal))
+                image.VertAlignment = StiVertAlignment.Top;
+
+            else if (alignment.StartsWith("Middle", StringComparison.Ordinal))
+                image.VertAlignment = StiVertAlignment.Center;
+
+            else if (alignment.StartsWith("Bottom", StringComparison.Ordinal))
+                image.VertAlignment = StiVertAlignment.Bottom;
         }
 
         private static void SetTextProperties(XmlNode node, StiText text)
