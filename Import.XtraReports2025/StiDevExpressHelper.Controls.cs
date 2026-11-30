@@ -28,6 +28,7 @@
 #endregion Copyright (C) 2003-2026 Stimulsoft
 
 using Stimulsoft.Base.Drawing;
+using Stimulsoft.Report.BarCodes;
 using Stimulsoft.Report.Components;
 using Stimulsoft.Report.Dictionary;
 using System;
@@ -611,6 +612,17 @@ namespace Stimulsoft.Report.Import
             return true;
         }
 
+        // The text of a bar code is its code.
+        private void SetBarCodeBinding(StiBarCode barCode, string expression)
+        {
+            if (barCode == null)
+                return;
+
+            var translated = TranslateExpression(expression, barCode.Name);
+            if (translated != null)
+                barCode.Code = new StiBarCodeExpression($"{{{translated}}}");
+        }
+
         /// <summary>
         /// The bindings of a control or of a band, except the binding of the text, and its formatting rules.
         /// </summary>
@@ -642,9 +654,14 @@ namespace Stimulsoft.Report.Import
                             propertyName = "ImageSource";
                     }
 
-                    if (string.IsNullOrEmpty(propertyName) || string.IsNullOrWhiteSpace(expression) ||
-                        propertyName == "Text")
+                    if (string.IsNullOrEmpty(propertyName) || IsBlankExpression(expression))
                         continue;
+
+                    if (propertyName == "Text")
+                    {
+                        SetBarCodeBinding(component as StiBarCode, expression);
+                        continue;
+                    }
 
                     if (!SetPropertyBinding(component, propertyName, expression))
                     {

@@ -3318,7 +3318,7 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            if (!string.IsNullOrEmpty(propertyName) && !string.IsNullOrEmpty(expression))
+            if (!string.IsNullOrEmpty(propertyName) && !IsBlankExpression(expression))
             {
                 if (propertyName == "Text")
                     SetExpressionText(component, expression, textFormat);

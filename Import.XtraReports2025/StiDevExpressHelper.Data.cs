@@ -72,6 +72,11 @@ namespace Stimulsoft.Report.Import
         private static Regex outerKeyFilterRegex = new Regex(
             @"\[\]\[\s*(?:\[(?<key>\w+)\]\s*==?\s*\[\^\.\k<key>\]|\[\^\.(?<key>\w+)\]\s*==?\s*\[\k<key>\])\s*\]",
             RegexOptions.Compiled);
+        // "Reverse(Substring(Reverse(phone), 0, 4))": the last characters of a string
+        private static Regex lastCharactersRegex = new Regex(
+            @"Reverse\(\s*Substring\(\s*Reverse\((?<text>[^()]+)\)\s*,\s*0\s*,\s*(?<count>\d+)\s*\)\s*\)",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static Regex commentRegex = new Regex(@"/\*.*?(\*/|$)", RegexOptions.Compiled | RegexOptions.Singleline);
         #endregion
 
         #region Methods.Names
@@ -588,6 +593,13 @@ namespace Stimulsoft.Report.Import
             if (path == "DataSource.CurrentRowIndex")
                 return "(Line - 1)";
 
+            // the arguments of the event of printing on a page
+            if (path == "Arguments.PageIndex")
+                return "(PageNumber - 1)";
+
+            if (path == "Arguments.PageCount")
+                return "TotalPageCount";
+
             var source = report.Dictionary.DataSources[mainDataSourceName];
             if (source == null)
                 return null;
@@ -643,7 +655,11 @@ namespace Stimulsoft.Report.Import
             if (source.Columns.Count == 0)
                 openSources.Add(source.Name);
 
-            if (!allowNewColumns || !openSources.Contains(source.Name))
+            // The schema of a query in the file can be older than the query: a field which an expression names
+            // is still a column of the query.
+            var isQueryColumn = source is StiSqlSource && path.IndexOf('.') < 0;
+
+            if (!allowNewColumns || (!openSources.Contains(source.Name) && !isQueryColumn))
                 return null;
 
             // a property of a nested object of such a source, "Customer.Name", is a column with this path
@@ -728,9 +744,22 @@ namespace Stimulsoft.Report.Import
             return match.Value;
         }
 
+        /// <summary>
+        /// An expression which has nothing but comments: it is turned off in the report.
+        /// </summary>
+        private static bool IsBlankExpression(string expression)
+        {
+            if (string.IsNullOrWhiteSpace(expression))
+                return true;
+
+            return commentRegex.Replace(expression, string.Empty).Trim().Length == 0;
+        }
+
         private string TranslateExpression(string expression, string owner)
         {
             expression = outerKeyFilterRegex.Replace(expression, ReplaceOuterKeyFilter);
+            expression = lastCharactersRegex.Replace(expression,
+                "Substring(${text}, Len(${text}) - ${count}, ${count})");
 
             string error;
             var result = StiDevExpressExpressionTranslator.Translate(expression, ResolveField, ResolveCollection,

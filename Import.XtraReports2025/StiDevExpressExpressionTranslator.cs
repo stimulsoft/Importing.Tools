@@ -865,6 +865,26 @@ namespace Stimulsoft.Report.Import
                 case "localdatetimetomorrow":
                     return Constant(name, "AddDays(DateTime.Today, 1)", a);
 
+                case "localdatetimethisyear":
+                    return Constant(name, "DateSerial(Year(DateTime.Today), 1, 1)", a);
+
+                case "localdatetimelastyear":
+                    return Constant(name, "DateSerial(Year(DateTime.Today) - 1, 1, 1)", a);
+
+                case "localdatetimenextyear":
+                    return Constant(name, "DateSerial(Year(DateTime.Today) + 1, 1, 1)", a);
+
+                case "localdatetimethismonth":
+                    return Constant(name, "DateSerial(Year(DateTime.Today), Month(DateTime.Today), 1)", a);
+
+                case "localdatetimelastmonth":
+                    return Constant(name,
+                        "AddMonths(DateSerial(Year(DateTime.Today), Month(DateTime.Today), 1), -1)", a);
+
+                case "localdatetimenextmonth":
+                    return Constant(name,
+                        "AddMonths(DateSerial(Year(DateTime.Today), Month(DateTime.Today), 1), 1)", a);
+
                 case "getdate":
                     if (count != 1)
                         throw FailArguments(name);
