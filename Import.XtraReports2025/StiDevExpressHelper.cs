@@ -250,6 +250,13 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            // a list of values of a parameter can come from a data source, so the sources are read first
+            foreach (XmlNode node in rootNode.ChildNodes)
+            {
+                if (node.Name == "Parameters")
+                    ProcessParameterLookups(node);
+            }
+
             // the report without a data source is not bound to data at all
             mainDataSourceName = !string.IsNullOrEmpty(dataSourceReference) || !string.IsNullOrEmpty(dataMember)
                 ? GetOpenDataSourceName(dataSourceReference, dataMember)
@@ -2798,6 +2805,9 @@ namespace Stimulsoft.Report.Import
 
             if (rowsCount == 1)
                 SetRowGrowing(tablePanel);
+
+            else if (rowsCount > 1 && !HasRowSpan(baseNode))
+                SetTableRows(tablePanel, cells);
 
             container.Components.Add(tablePanel);
         }

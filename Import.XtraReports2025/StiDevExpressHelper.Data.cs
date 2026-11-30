@@ -405,6 +405,123 @@ namespace Stimulsoft.Report.Import
                 || type == typeof(Guid)) ? type : typeof(string);
         }
 
+        private static XmlNode FindStorageItem(XmlNode node, string reference)
+        {
+            if (string.IsNullOrEmpty(reference))
+                return null;
+
+            var number = reference.Replace("#Ref-", string.Empty);
+            return node.OwnerDocument.SelectSingleNode($"//*[@Ref='{number}']");
+        }
+
+        /// <summary>
+        /// The values which a user chooses a parameter from: a fixed list, the rows of a data source, or
+        /// the two dates of a range.
+        /// </summary>
+        private void ProcessParameterLookups(XmlNode baseNode)
+        {
+            foreach (XmlNode node in baseNode.ChildNodes)
+            {
+                var variable = report.Dictionary.Variables[node.Attributes?["Name"]?.Value ?? string.Empty];
+                var reference = node.Attributes?["ValueSourceSettings"]?.Value ??
+                    node.Attributes?["LookUpSettings"]?.Value;
+                var settings = FindStorageItem(node, reference);
+
+                if (variable == null || settings == null)
+                    continue;
+
+                var settingsType = settings.Attributes["ObjectType"]?.Value ?? string.Empty;
+
+                if (settingsType.Contains("StaticListLookUpSettings"))
+                    SetStaticLookup(variable, settings);
+
+                else if (settingsType.Contains("DynamicListLookUpSettings"))
+                    SetDynamicLookup(variable, settings);
+
+                else if (settingsType.Contains("RangeParametersSettings"))
+                    SetRangeParameters(variable, settings);
+            }
+        }
+
+        private static void SetStaticLookup(StiVariable variable, XmlNode settings)
+        {
+            var keys = new List<string>();
+            var values = new List<string>();
+
+            foreach (XmlNode valuesNode in settings.ChildNodes)
+            {
+                if (valuesNode.Name != "LookUpValues")
+                    continue;
+
+                foreach (XmlNode node in valuesNode.ChildNodes)
+                {
+                    var value = node.Attributes?["Value"]?.Value;
+                    if (value == null)
+                        continue;
+
+                    // the value can be stored among the objects of the report
+                    if (value.StartsWith("#Ref-", StringComparison.Ordinal))
+                    {
+                        var item = FindStorageItem(node, value);
+                        value = item?.Attributes["Content"]?.Value ?? item?.Attributes["Name"]?.Value;
+                    }
+
+                    if (value == null)
+                        continue;
+
+                    keys.Add(value);
+                    values.Add(node.Attributes["Description"]?.Value ?? value);
+                }
+            }
+
+            if (keys.Count == 0)
+                return;
+
+            variable.DialogInfo.ItemsInitializationType = StiItemsInitializationType.Items;
+            variable.DialogInfo.Keys = keys.ToArray();
+            variable.DialogInfo.Values = values.ToArray();
+        }
+
+        private void SetDynamicLookup(StiVariable variable, XmlNode settings)
+        {
+            var reference = settings.Attributes["DataSource"]?.Value.Replace("#Ref-", string.Empty);
+            var sourceName = GetDataSourceName(reference, settings.Attributes["DataMember"]?.Value ?? string.Empty);
+            var source = report.Dictionary.DataSources[sourceName];
+            var valueMember = settings.Attributes["ValueMember"]?.Value;
+            var displayMember = settings.Attributes["DisplayMember"]?.Value;
+
+            if (source == null || string.IsNullOrEmpty(valueMember))
+                return;
+
+            var keysColumn = ResolveColumn(source, valueMember);
+            if (keysColumn == null)
+                return;
+
+            var valuesColumn = string.IsNullOrEmpty(displayMember) ? null : ResolveColumn(source, displayMember);
+
+            variable.DialogInfo.ItemsInitializationType = StiItemsInitializationType.Columns;
+            variable.DialogInfo.KeysColumn = keysColumn;
+            variable.DialogInfo.ValuesColumn = valuesColumn ?? keysColumn;
+        }
+
+        // The start and the end of a range are two parameters of their own for the expressions of the report.
+        private void SetRangeParameters(StiVariable variable, XmlNode settings)
+        {
+            foreach (var attributeName in new[] { "StartParameter", "EndParameter" })
+            {
+                var node = FindStorageItem(settings, settings.Attributes[attributeName]?.Value);
+                var name = node?.Attributes["Name"]?.Value;
+
+                if (string.IsNullOrEmpty(name) || CorrectName(name) != name || report.Dictionary.Variables[name] != null)
+                    continue;
+
+                var rangeVariable = new StiVariable(string.Empty, name, variable.Type);
+                rangeVariable.RequestFromUser = variable.RequestFromUser;
+                SetParameterValue(rangeVariable, node.Attributes["ValueInfo"]?.Value);
+                report.Dictionary.Variables.Add(rangeVariable);
+            }
+        }
+
         private static void SetParameterValue(StiVariable variable, string value)
         {
             if (string.IsNullOrEmpty(value))

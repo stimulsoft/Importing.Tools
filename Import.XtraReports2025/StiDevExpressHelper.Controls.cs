@@ -606,6 +606,65 @@ namespace Stimulsoft.Report.Import
             }
         }
 
+        private static bool HasRowSpan(XmlNode tableNode)
+        {
+            foreach (XmlNode node in tableNode.SelectNodes(".//*[@RowSpan]"))
+            {
+                int rowSpan;
+                if (int.TryParse(node.Attributes["RowSpan"].Value, out rowSpan) && rowSpan > 1)
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Puts the cells of every row of a table into a panel of the row: the cells of a row grow together,
+        /// and a row which grows moves the rows below it.
+        /// </summary>
+        private void SetTableRows(StiPanel tablePanel, StiComponent[,] cells)
+        {
+            for (var rowIndex = 0; rowIndex < cells.GetLength(0); rowIndex++)
+            {
+                var rowCells = new List<StiComponent>();
+                var top = double.MaxValue;
+                var bottom = double.MinValue;
+                var isEnabled = false;
+
+                for (var columnIndex = 0; columnIndex < cells.GetLength(1); columnIndex++)
+                {
+                    var cell = cells[rowIndex, columnIndex];
+                    if (cell == null || !tablePanel.Components.Contains(cell))
+                        continue;
+
+                    rowCells.Add(cell);
+                    top = Math.Min(top, cell.Top);
+                    bottom = Math.Max(bottom, cell.Bottom);
+                    isEnabled |= cell.Enabled;
+                }
+
+                if (rowCells.Count == 0)
+                    continue;
+
+                var rowPanel = new StiPanel();
+                rowPanel.Name = CheckComponentName($"{tablePanel.Name}Row{rowIndex + 1}");
+                rowPanel.CanGrow = true;
+                rowPanel.CanShrink = false;
+                rowPanel.Enabled = isEnabled;
+                rowPanel.ClientRectangle = new RectangleD(0, top, tablePanel.Width, bottom - top);
+
+                foreach (var cell in rowCells)
+                {
+                    tablePanel.Components.Remove(cell);
+                    cell.Top -= top;
+                    rowPanel.Components.Add(cell);
+                }
+
+                SetRowGrowing(rowPanel);
+                tablePanel.Components.Add(rowPanel);
+            }
+        }
+
         private static StiCheckBox FindCheckBox(StiComponent component)
         {
             var checkBox = component as StiCheckBox;
@@ -838,6 +897,14 @@ namespace Stimulsoft.Report.Import
 
             var wordWrap = node.Attributes["WordWrap"]?.Value;
             if (IsFalse(node, "WordWrap") || wordWrap == "NoWrap")
+                text.WordWrap = false;
+
+            // One word of a text which can't grow has no place to wrap at: with the wrapping a word which is
+            // a little wider than its bounds is broken in the middle and loses its end.
+            var value = text.Text?.Value ?? string.Empty;
+            var words = value.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+
+            if (IsFalse(node, "CanGrow") && words.Length == 1 && value.IndexOf('{') < 0)
                 text.WordWrap = false;
 
             float angle;
