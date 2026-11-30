@@ -247,6 +247,14 @@ namespace Import.CrystalReports.Formulas
                         return new StiCrystalExpression(code, typeof(string), isAtomic: true);
                     }
 
+                    // Any other text takes the places of the spaces of a padding; Replace doesn't read its
+                    // own result again, so a space inside the text is safe
+                    if (args.Count == 2 && args[0].Type == typeof(string))
+                    {
+                        var code = $"\"\".PadLeft({Coerce(args[1], typeof(int)).Code}).Replace(\" \", {args[0].Code})";
+                        return new StiCrystalExpression(code, typeof(string), isAtomic: true);
+                    }
+
                     break;
 
                 case "chr":

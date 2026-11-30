@@ -290,7 +290,8 @@ namespace Import.CrystalReports.Formulas
         }
 
         /// <summary>
-        /// For i := from To to [Step step] Do body; the children are from, to, step (or null) and the body.
+        /// For i := from To to [Step step] Do body; the children are from, to, step and the body. A loop without
+        /// Step gets the step 1: an empty child broke the passes which walk the whole tree.
         /// </summary>
         private StiCrystalNode ParseFor()
         {
@@ -299,11 +300,13 @@ namespace Import.CrystalReports.Formulas
             var name = Current.Text;
             Expect(StiCrystalTokenType.Identifier);
             ExpectOperator(":=");
-            var from = ParseImp();
+
+            // Not a whole expression: "0 to Count" is a range for it, and the word To of the loop was lost
+            var from = ParseAdditive();
             ExpectWord("to");
             var to = ParseImp();
 
-            StiCrystalNode step = null;
+            var step = new StiCrystalNode(StiCrystalNodeKind.Number, "1", position);
             if (Current.IsWord("step"))
             {
                 index++;

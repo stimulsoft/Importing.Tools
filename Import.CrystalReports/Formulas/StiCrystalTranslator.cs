@@ -245,9 +245,101 @@ namespace Import.CrystalReports.Formulas
 
                 case StiCrystalNodeKind.Sequence:
                     return TranslateSequence(node);
+
+                case StiCrystalNodeKind.For:
+                    return TranslateAssignment(LowerRepeatLoop(node));
             }
 
             return TranslateNode(node);
+        }
+
+        /// <summary>
+        /// A formula is one expression in Stimulsoft, so a loop has no general form. The loop which draws a bar
+        /// of characters does have one: For i := 0 To Percent Do (Bar := Bar + ChrW(110); i := i + 5) appends the
+        /// same text a number of times, which is Bar := Bar + ReplicateString(text, count). The body may move the
+        /// counter too, Crystal adds the step after it, so the counter grows by the step plus this number.
+        /// </summary>
+        private static StiCrystalNode LowerRepeatLoop(StiCrystalNode node)
+        {
+            var counter = node.Text;
+            var from = node.Children[0];
+            var to = node.Children[1];
+            var body = node.Children[3];
+            var statements = body.Kind == StiCrystalNodeKind.Sequence ? body.Children : new List<StiCrystalNode> { body };
+
+            StiCrystalNode target = null;
+            StiCrystalNode text = null;
+            var advance = GetLoopNumber(node.Children[2]);
+            var hasAdvance = false;
+            foreach (var statement in statements)
+            {
+                var value = statement.Kind == StiCrystalNodeKind.Assign ? statement.Children[1] : null;
+                var name = value != null && statement.Children[0].Kind == StiCrystalNodeKind.Identifier
+                    ? statement.Children[0].Text
+                    : null;
+                var isAppend = name != null && value.Kind == StiCrystalNodeKind.Binary &&
+                    (value.Text == "+" || value.Text == "&") && IsIdentifier(value.Children[0], name);
+
+                if (isAppend && IsIdentifier(statement.Children[0], counter) && !hasAdvance)
+                {
+                    advance += GetLoopNumber(value.Children[1]);
+                    hasAdvance = true;
+                }
+
+                else if (isAppend && target == null && !UsesIdentifier(value.Children[1], counter) &&
+                    !UsesIdentifier(value.Children[1], name))
+                {
+                    target = statement.Children[0];
+                    text = value.Children[1];
+                }
+
+                else
+                    advance = double.NaN;
+            }
+
+            if (target == null || double.IsNaN(advance) || advance <= 0)
+                throw new StiCrystalFormulaException("Only a loop For which appends the same text is supported",
+                    node.Position);
+
+            var position = node.Position;
+            var step = new StiCrystalNode(StiCrystalNodeKind.Number, advance.ToString(CultureInfo.InvariantCulture),
+                position);
+            var passes = new StiCrystalNode(StiCrystalNodeKind.Binary, "+", position,
+                new StiCrystalNode(StiCrystalNodeKind.Call, "Truncate", position,
+                    new StiCrystalNode(StiCrystalNodeKind.Binary, "/", position,
+                        new StiCrystalNode(StiCrystalNodeKind.Binary, "-", position, to, from), step)),
+                new StiCrystalNode(StiCrystalNodeKind.Number, "1", position));
+            var count = new StiCrystalNode(StiCrystalNodeKind.If, null, position,
+                new StiCrystalNode(StiCrystalNodeKind.Binary, "<", position, to, from),
+                new StiCrystalNode(StiCrystalNodeKind.Number, "0", position), passes);
+            var repeated = new StiCrystalNode(StiCrystalNodeKind.Call, "ReplicateString", position, text, count);
+
+            return new StiCrystalNode(StiCrystalNodeKind.Assign, ":=", position, target,
+                new StiCrystalNode(StiCrystalNodeKind.Binary, "+", position,
+                    new StiCrystalNode(StiCrystalNodeKind.Identifier, target.Text, position), repeated));
+        }
+
+        /// <summary>
+        /// The step of a loop or the number which its body adds to the counter; NaN if it is not a constant.
+        /// </summary>
+        private static double GetLoopNumber(StiCrystalNode node)
+        {
+            double number;
+            return node.Kind == StiCrystalNodeKind.Number && double.TryParse(node.Text, NumberStyles.Float,
+                CultureInfo.InvariantCulture, out number)
+                ? number
+                : double.NaN;
+        }
+
+        private static bool IsIdentifier(StiCrystalNode node, string name)
+        {
+            return node.Kind == StiCrystalNodeKind.Identifier &&
+                string.Equals(node.Text, name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool UsesIdentifier(StiCrystalNode node, string name)
+        {
+            return node != null && (IsIdentifier(node, name) || node.Children.Any(c => UsesIdentifier(c, name)));
         }
 
         private StiCrystalExpression TranslateDeclaration(StiCrystalNode node)
