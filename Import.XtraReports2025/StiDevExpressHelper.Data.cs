@@ -62,6 +62,8 @@ namespace Stimulsoft.Report.Import
         // the sources without a schema: the report is the only place which says what columns they have
         private HashSet<string> openSources = new HashSet<string>();
         private HashSet<StiText> translatedTexts = new HashSet<StiText>();
+        // the parameters which have many values: the variables of them are lists
+        private HashSet<string> listParameters = new HashSet<string>();
         private List<string> jsonTables;
         private bool jsonHasRootTable;
         private bool allowNewColumns = true;
@@ -405,6 +407,35 @@ namespace Stimulsoft.Report.Import
                 || type == typeof(Guid)) ? type : typeof(string);
         }
 
+        /// <summary>
+        /// Returns the type of a variable for a parameter with many values: a list of the values of its type.
+        /// </summary>
+        private static Type GetListType(Type type)
+        {
+            if (type == typeof(int) || type == typeof(short) || type == typeof(byte))
+                return typeof(IntList);
+
+            if (type == typeof(long))
+                return typeof(LongList);
+
+            if (type == typeof(decimal))
+                return typeof(DecimalList);
+
+            if (type == typeof(double) || type == typeof(float))
+                return typeof(DoubleList);
+
+            if (type == typeof(DateTime))
+                return typeof(DateTimeList);
+
+            if (type == typeof(Guid))
+                return typeof(GuidList);
+
+            if (type == typeof(bool))
+                return typeof(BoolList);
+
+            return typeof(StringList);
+        }
+
         private static XmlNode FindStorageItem(XmlNode node, string reference)
         {
             if (string.IsNullOrEmpty(reference))
@@ -440,7 +471,36 @@ namespace Stimulsoft.Report.Import
 
                 else if (settingsType.Contains("RangeParametersSettings"))
                     SetRangeParameters(variable, settings);
+
+                SetListDefaults(variable, node.Attributes["ValueInfo"]?.Value);
             }
+        }
+
+        /// <summary>
+        /// The values of a parameter with many values which are chosen at the start. A fixed list keeps them
+        /// as the checked items. The rows of a data source have no such setting: all of them are chosen.
+        /// </summary>
+        private void SetListDefaults(StiVariable variable, string value)
+        {
+            if (!listParameters.Contains(variable.Name) || string.IsNullOrEmpty(value))
+                return;
+
+            var keys = variable.DialogInfo.Keys;
+            if (variable.DialogInfo.ItemsInitializationType != StiItemsInitializationType.Items || keys.Length == 0)
+            {
+                errorList.Add($"The default values of the parameter '{variable.Name}' are not imported: {value}");
+                return;
+            }
+
+            var defaults = new HashSet<string>(value.Split('|'));
+            var checkedStates = new bool[keys.Length];
+
+            for (var index = 0; index < keys.Length; index++)
+            {
+                checkedStates[index] = defaults.Contains(keys[index]);
+            }
+
+            variable.DialogInfo.CheckedStates = checkedStates;
         }
 
         private static void SetStaticLookup(StiVariable variable, XmlNode settings)
@@ -886,7 +946,7 @@ namespace Stimulsoft.Report.Import
 
             string error;
             var result = StiDevExpressExpressionTranslator.Translate(expression, ResolveField, ResolveCollection,
-                out error);
+                listParameters, out error);
 
             if (result == null)
                 errorList.Add($"The expression of '{owner}' is not translated ({error}): {expression.Trim()}");

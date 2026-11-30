@@ -44,6 +44,8 @@ namespace Stimulsoft.Report.Import
         private string text;
         private Func<string, string> resolveField;
         private Func<string, string> resolveCollection;
+        // the references to the variables which are lists of values
+        private ICollection<string> listReferences;
         private int collectionDepth;
         private HashSet<string> fieldReferences = new HashSet<string>();
         private int position;
@@ -54,9 +56,10 @@ namespace Stimulsoft.Report.Import
         /// Returns the expression of Stimulsoft, or null and the reason when the expression can't be translated.
         /// </summary>
         public static string Translate(string expression, Func<string, string> resolveField,
-            Func<string, string> resolveCollection, out string error)
+            Func<string, string> resolveCollection, ICollection<string> listReferences, out string error)
         {
             var translator = new StiDevExpressExpressionTranslator(expression, resolveField, resolveCollection);
+            translator.listReferences = listReferences;
 
             try
             {
@@ -282,7 +285,9 @@ namespace Stimulsoft.Report.Import
                 if (TryKeyword("In"))
                 {
                     var items = new List<string>();
-                    foreach (var value in ParseArguments())
+                    var values = ParseArguments();
+
+                    foreach (var value in values)
                     {
                         items.Add($"{left} == {value}");
                     }
@@ -290,7 +295,10 @@ namespace Stimulsoft.Report.Import
                     if (items.Count == 0)
                         throw Fail("the list of 'In' is empty");
 
-                    left = $"({string.Join(" || ", items)})";
+                    // "[Field] In (?parameter)" with a parameter of many values
+                    left = values.Count == 1 && IsList(values[0])
+                        ? $"{values[0]}.Contains({left})"
+                        : $"({string.Join(" || ", items)})";
                     if (negate)
                         left = $"!{left}";
 
@@ -501,6 +509,11 @@ namespace Stimulsoft.Report.Import
             var name = text.Substring(position + 1, end - position - 1).Trim();
             position = end + 1;
             return name;
+        }
+
+        private bool IsList(string reference)
+        {
+            return listReferences != null && listReferences.Contains(reference);
         }
 
         private string ResolveField(string path)
@@ -757,6 +770,13 @@ namespace Stimulsoft.Report.Import
                         return $"{ToText(a[0])}.Substring({a[1]})";
 
                     throw FailArguments(name);
+
+                case "join":
+                    // the values of a parameter in one string: "1,2,3"; one value is the string of itself
+                    if (count != 1)
+                        throw FailArguments(name);
+
+                    return IsList(a[0]) ? $"{a[0]}.ToQueryString()" : $"ToString({a[0]})";
 
                 case "concat":
                     if (count == 0)

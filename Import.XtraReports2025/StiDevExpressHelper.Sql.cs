@@ -707,6 +707,36 @@ namespace Stimulsoft.Report.Import
         }
         #endregion
 
+        #region Methods.ListParameters
+        /// <summary>
+        /// A parameter of a query whose value is a list: the query has no parameter for many values, so the
+        /// list goes to the text of the query, "In (@ids)" becomes "In ({ids.ToQueryString()})".
+        /// </summary>
+        private void SetListParameters(StiSqlSource dataSource)
+        {
+            for (var index = dataSource.Parameters.Count - 1; index >= 0; index--)
+            {
+                var parameter = dataSource.Parameters[index];
+                var expression = parameter.Expression ?? string.Empty;
+
+                if (!listParameters.Contains(expression) || string.IsNullOrEmpty(dataSource.SqlCommand))
+                    continue;
+
+                var variable = report.Dictionary.Variables[expression];
+                var isText = variable == null || variable.Type == typeof(StringList) ||
+                    variable.Type == typeof(DateTimeList) || variable.Type == typeof(GuidList);
+                var list = isText ? $"{{{expression}.ToQueryString(\"'\")}}" : $"{{{expression}.ToQueryString()}}";
+                var pattern = "@" + Regex.Escape(parameter.Name.TrimStart('@')) + @"(?![A-Za-z0-9_])";
+
+                if (!Regex.IsMatch(dataSource.SqlCommand, pattern))
+                    continue;
+
+                dataSource.SqlCommand = Regex.Replace(dataSource.SqlCommand, pattern, list.Replace("$", "$$"));
+                dataSource.Parameters.RemoveAt(index);
+            }
+        }
+        #endregion
+
         #region Methods.Connection
         /// <summary>
         /// The connection string of the parameters of a connection: the server and the database of MS SQL,

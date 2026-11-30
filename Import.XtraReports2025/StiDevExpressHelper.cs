@@ -323,7 +323,18 @@ namespace Stimulsoft.Report.Import
                 var variable = new StiVariable();
                 variable.Name = parameterName;
                 variable.Type = GetParameterType(node);
-                SetParameterValue(variable, node.Attributes["ValueInfo"]?.Value);
+
+                // a parameter with many values is a list, its values are chosen by the user
+                if (string.Equals(node.Attributes["MultiValue"]?.Value, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    variable.Type = GetListType(variable.Type);
+                    listParameters.Add(parameterName);
+                }
+                else
+                {
+                    SetParameterValue(variable, node.Attributes["ValueInfo"]?.Value);
+                }
+
                 SetParameterExpression(node, variable);
 
                 var description = node.Attributes["Description"]?.Value;
@@ -1340,6 +1351,10 @@ namespace Stimulsoft.Report.Import
             if (type == "StoredProcQuery")
             {
                 dataSource.Type = StiSqlSourceType.StoredProcedure;
+            }
+            else
+            {
+                SetListParameters(dataSource);
             }
 
             // The same query of the same source comes again with every subreport which uses it.
