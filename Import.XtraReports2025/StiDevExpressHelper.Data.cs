@@ -757,8 +757,19 @@ namespace Stimulsoft.Report.Import
                     continue;
 
                 var reference = node.Attributes["DataSource"]?.Value.Replace("#Ref-", "") ?? dataSourceReference;
-                var sourceName = GetDataSourceName(reference, node.Attributes["DataMember"]?.Value ?? string.Empty);
+                var member = node.Attributes["DataMember"]?.Value ?? string.Empty;
+                var sourceName = GetDataSourceName(reference, member);
                 var source = report.Dictionary.DataSources[sourceName];
+
+                // The data which the file does not describe get their source when a band asks for it, and
+                // the fields are read before the bands: the source of the field is made here the same way.
+                if (source == null)
+                {
+                    sourceName = string.IsNullOrEmpty(reference) && member.Length == 0
+                        ? mainDataSourceName
+                        : GetOpenDataSourceName(reference, member);
+                    source = report.Dictionary.DataSources[sourceName];
+                }
 
                 if (source == null)
                 {
