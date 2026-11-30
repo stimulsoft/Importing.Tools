@@ -48,7 +48,7 @@ using static Stimulsoft.Report.Images.StiReportImages;
 
 namespace Stimulsoft.Report.Import
 {
-    public class StiDevExpressHelper
+    public partial class StiDevExpressHelper
     {
         #region Fields
         private StiReport report = null;
@@ -65,6 +65,7 @@ namespace Stimulsoft.Report.Import
         private int bandCountForDifferentName = 1;
         private double posX = 0d;
         private Hashtable queryCollection = new Hashtable();
+        private Hashtable dataSourceNameCollection = new Hashtable();
         private Hashtable dataSourseCorrectNameCollection = new Hashtable();
         private double allRowCellsWeight = 0d;
         private Hashtable styles = new Hashtable();
@@ -88,22 +89,21 @@ namespace Stimulsoft.Report.Import
         private List<StiReportSummaryBand> detailReportReportFooterBandsCollection = new List<StiReportSummaryBand>();
         private List<StiSubReport> subreports = new List<StiSubReport>();
         private List<XmlNode> subreportsNodes = new List<XmlNode>();
+        private HashSet<string> componentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         #endregion
 
         #region Root node
         private void ProcessFile(byte[] bytes, StiReport report, List<string> errorList)
         {
-            var doc = new XmlDocument();
-
-            using (var stream = new MemoryStream(bytes))
-            {
-                doc.Load(stream);
-            }
+            var doc = LoadXml(bytes);
             var rootNode = doc.DocumentElement;
 
             this.report = report;
             this.errorList = errorList;
             fields.Clear();
+
+            // the expressions are translated for the parser of the report, the compiler is more strict to the types
+            report.CalculationMode = StiCalculationMode.Interpretation;
             report.ReportUnit = StiReportUnitType.HundredthsOfInch;
 
             StiPage page = report.Pages[0];
@@ -232,15 +232,26 @@ namespace Stimulsoft.Report.Import
                             report.Styles.Add((StiStyle)style);
                         }
                         break;
+
+                    case "Parameters":
+                        ProcessParameters(node, report);
+                        break;
                 }
             }
 
-            if (dataSourceReferenceCollection.Count > 0 && !string.IsNullOrEmpty(dataSourceReference) && string.IsNullOrEmpty(dataMember))
-                mainDataSourceName = (string)dataSourceReferenceCollection[dataSourceReference];
+            // the report without a data source is not bound to data at all
+            mainDataSourceName = !string.IsNullOrEmpty(dataSourceReference) || !string.IsNullOrEmpty(dataMember)
+                ? GetOpenDataSourceName(dataSourceReference, dataMember)
+                : string.Empty;
 
-            else if (dataSourceReferenceCollection.Count > 0 && !string.IsNullOrEmpty(dataSourceReference)
-                && !string.IsNullOrEmpty(dataMember))
-                mainDataSourceName = dataMember;
+            masterBand = null;
+            levelBand = null;
+
+            foreach (XmlNode node in rootNode.ChildNodes)
+            {
+                if (node.Name == "CalculatedFields")
+                    ProcessCalculatedFields(node);
+            }
 
             foreach (XmlNode node in rootNode.ChildNodes)
             {
@@ -251,9 +262,7 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "Parameters":
-                        ProcessParameters(node, report);
-                        break;
-
+                    case "CalculatedFields":
                     case "ComponentStorage":
                     case "StyleSheet":
                         //already processed
@@ -284,9 +293,19 @@ namespace Stimulsoft.Report.Import
         {
             foreach (XmlNode node in baseNode.ChildNodes)
             {
+                var parameterName = node.Attributes?["Name"]?.Value;
+                if (string.IsNullOrEmpty(parameterName) || report.Dictionary.Variables[parameterName] != null)
+                    continue;
+
                 var variable = new StiVariable();
-                variable.Name = node.Attributes["Name"].Value;
-                variable.Type = typeof(string);
+                variable.Name = parameterName;
+                variable.Type = GetParameterType(node);
+                SetParameterValue(variable, node.Attributes["ValueInfo"]?.Value);
+
+                var description = node.Attributes["Description"]?.Value;
+                if (!string.IsNullOrEmpty(description))
+                    variable.Alias = description;
+
                 if (node.Attributes["Visible"]?.Value != "false")
                     variable.RequestFromUser = true;
 
@@ -369,8 +388,14 @@ namespace Stimulsoft.Report.Import
                 foreach (var band in detailReportGroupHeaderBandsCollection)
                     container.Components.Add(band);
 
-                foreach (var band in detailReportDetailReportBandsCollection)
-                    container.Components.Add(band);
+                // a detail report inside of a detail report gives its bands to the same container
+                foreach (var panel in detailReportDetailReportBandsCollection)
+                {
+                    foreach (StiComponent item in panel.Components)
+                    {
+                        container.Components.Add(item);
+                    }
+                }
 
                 foreach (var band in detailReportVerticalDetailBandsCollection)
                     container.Components.Add(band);
@@ -392,6 +417,14 @@ namespace Stimulsoft.Report.Import
                 detailReportReportFooterBandsCollection.Clear();
                 detailReportDetailBandsCollection.Clear();
             }
+        }
+
+        private static List<T> TakeBands<T>(List<T> bands)
+        {
+            var result = new List<T>(bands);
+            bands.Clear();
+
+            return result;
         }
 
         private void ProcessStyleSheet(XmlNode baseNode, StiReport report, StiContainer container)
@@ -440,7 +473,7 @@ namespace Stimulsoft.Report.Import
                 switch (node.Name)
                 {
                     case "Name":
-                        component.Name = CheckComponentName(node.Value);
+                        component.Name = CheckStyleName(node.Value);
                         break;
 
                     case "Visible":
@@ -523,6 +556,8 @@ namespace Stimulsoft.Report.Import
             var borderDashStyle = StiPenStyle.Solid;
             var isBorderInside = false;
             var font = defaultFont;
+            var bandDataSource = "";
+            var bandDataMember = "";
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -530,6 +565,14 @@ namespace Stimulsoft.Report.Import
                 {
                     case "ControlType":
                         bandItemType = node.Value;
+                        break;
+
+                    case "DataSource":
+                        bandDataSource = node.Value.Replace("#Ref-", "");
+                        break;
+
+                    case "DataMember":
+                        bandDataMember = node.Value;
                         break;
 
                     case "Name":
@@ -682,9 +725,14 @@ namespace Stimulsoft.Report.Import
                 bandCountForDifferentName++;
                 dataBand.Height = ToHi(reportUnit, bandItemHeight);
 
-                if (container.GetType() == typeof(StiPage))
+                // the band without its data source is printed once, as the report without data
+                if (report.Dictionary.DataSources[mainDataSourceName] != null)
                     dataBand.DataSourceName = mainDataSourceName;
 
+                else
+                    dataBand.CountData = 1;
+
+                levelBand = dataBand;
                 dataBand.Brush = new StiSolidBrush(backColor);
 
                 foreach (StiComponent comp in panel.Components)
@@ -700,8 +748,19 @@ namespace Stimulsoft.Report.Import
 
                 if (container.GetType() == typeof(StiPanel))
                 {
-                    if (detailBandsCollection.Count > 0)
+                    if (masterBand != null)
+                    {
+                        dataBand.MasterComponent = masterBand;
+
+                        string relationName;
+                        var relationKey = $"{masterBand.DataSourceName}>{dataBand.DataSourceName}";
+                        if (arrayRelations.TryGetValue(relationKey, out relationName))
+                            dataBand.DataRelationName = relationName;
+                    }
+                    else if (detailBandsCollection.Count > 0)
+                    {
                         dataBand.MasterComponent = detailBandsCollection[0];
+                    }
 
                     detailReportDetailBandsCollection.Add(dataBand);
                 }
@@ -713,6 +772,32 @@ namespace Stimulsoft.Report.Import
                 panelDetail.CanShrink = true;
                 panelDetail.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}Panel");
 
+                // The bands of the detail report read its own data source. The bands of this level which are
+                // already collected wait aside: the nested level uses the same lists.
+                var storedSourceName = mainDataSourceName;
+                var storedReference = dataSourceReference;
+                var storedMasterBand = masterBand;
+                var storedLevelBand = levelBand;
+                var storedHeaders = TakeBands(detailReportReportHeaderBandsCollection);
+                var storedGroupHeaders = TakeBands(detailReportGroupHeaderBandsCollection);
+                var storedPanels = TakeBands(detailReportDetailReportBandsCollection);
+                var storedVerticalBands = TakeBands(detailReportVerticalDetailBandsCollection);
+                var storedGroupFooters = TakeBands(detailReportGroupFooterBandsCollection);
+                var storedFooters = TakeBands(detailReportReportFooterBandsCollection);
+                var storedDetails = TakeBands(detailReportDetailBandsCollection);
+
+                if (!string.IsNullOrEmpty(bandDataSource))
+                    dataSourceReference = bandDataSource;
+
+                if (!string.IsNullOrEmpty(bandDataSource) || !string.IsNullOrEmpty(bandDataMember))
+                    mainDataSourceName = GetOpenDataSourceName(dataSourceReference, bandDataMember);
+
+                masterBand = levelBand;
+                if (masterBand == null && container.GetType() == typeof(StiPage) && detailBandsCollection.Count > 0)
+                    masterBand = detailBandsCollection[0];
+
+                levelBand = null;
+
                 foreach (XmlNode node in baseNode.ChildNodes)
                 {
                     switch (node.Name)
@@ -723,14 +808,30 @@ namespace Stimulsoft.Report.Import
                     }
                 }
 
+                mainDataSourceName = storedSourceName;
+                dataSourceReference = storedReference;
+                masterBand = storedMasterBand;
+                levelBand = storedLevelBand;
+                detailReportReportHeaderBandsCollection.AddRange(storedHeaders);
+                detailReportGroupHeaderBandsCollection.AddRange(storedGroupHeaders);
+                detailReportDetailReportBandsCollection.AddRange(storedPanels);
+                detailReportVerticalDetailBandsCollection.AddRange(storedVerticalBands);
+                detailReportGroupFooterBandsCollection.AddRange(storedGroupFooters);
+                detailReportReportFooterBandsCollection.AddRange(storedFooters);
+                detailReportDetailBandsCollection.AddRange(storedDetails);
+
                 var allPanelBandsHeight = 0d;
                 var maxPanelBandsWidth = 0d;
 
-                foreach (StiBand band in panelDetail.Components)
+                foreach (StiComponent band in panelDetail.Components)
                 {
                     allPanelBandsHeight += band.ClientRectangle.Height;
 
-                    foreach (StiComponent comp in band.Components)
+                    var bandContainer = band as StiContainer;
+                    if (bandContainer == null)
+                        continue;
+
+                    foreach (StiComponent comp in bandContainer.Components)
                     {
                         if (maxPanelBandsWidth < comp.ClientRectangle.Width)
                             maxPanelBandsWidth = comp.ClientRectangle.Right;
@@ -851,7 +952,7 @@ namespace Stimulsoft.Report.Import
                 foreach (var comp in panel.Components)
                 {
                     var crossDataBand = new StiCrossDataBand();
-                    crossDataBand.Name = $"cdb{dataBand.Name}";
+                    crossDataBand.Name = CheckComponentName($"cdb{dataBand.Name}");
                     crossDataBand.DataSourceName = mainDataSourceName;
                     crossDataBand.Components.Add(comp as StiComponent);
 
@@ -913,36 +1014,39 @@ namespace Stimulsoft.Report.Import
             {
                 if (!string.IsNullOrEmpty(base64))
                 {
-                    var dataBytes = Convert.FromBase64String(base64);
-                    var dataXML = new XmlDocument();
-
-                    using (var stream = new MemoryStream(dataBytes))
-                    {
-                        dataXML.Load(stream);
-                    }
-
+                    var dataXML = LoadXml(Convert.FromBase64String(base64));
                     var rootNode = dataXML.DocumentElement;
 
                     ProcessCsvDataSource(rootNode, report, reff);
                 }
             }
 
+            if (dataType == "DevExpress.DataAccess.Json.JsonDataSource" && !string.IsNullOrEmpty(base64))
+            {
+                var dataXML = LoadXml(Convert.FromBase64String(base64));
+                ProcessJsonDataSource(dataXML.DocumentElement, report, reff);
+            }
+
             if (dataType == "DevExpress.DataAccess.Sql.SqlDataSource")
             {
                 if (!string.IsNullOrEmpty(base64))
                 {
-                    var dataBytes = Convert.FromBase64String(base64);
-                    var dataXML = new XmlDocument();
-
-                    using (var stream = new MemoryStream(dataBytes))
-                    {
-                        dataXML.Load(stream);
-                    }
-
+                    var dataXML = LoadXml(Convert.FromBase64String(base64));
                     var rootNode = dataXML.DocumentElement;
 
                     ProcessSqlDataSource(rootNode, report, reff);
                 }
+            }
+
+            // The data of the other sources (objects, Entity Framework, a federation) come from the application.
+            // The report keeps the name of the source, its columns are the fields which the report uses.
+            if (!string.IsNullOrEmpty(reff) && dataSourceReferenceCollection[reff] == null)
+            {
+                if (!string.IsNullOrEmpty(base64) && dataType.EndsWith("DataSource", StringComparison.Ordinal))
+                    dataName = LoadXml(Convert.FromBase64String(base64)).DocumentElement.GetAttribute("Name");
+
+                if (!string.IsNullOrEmpty(dataName))
+                    dataSourceReferenceCollection[reff] = dataName;
             }
         }
 
@@ -971,7 +1075,7 @@ namespace Stimulsoft.Report.Import
             }
 
             if (!string.IsNullOrEmpty(reference) && !string.IsNullOrEmpty(name))
-                dataSourceReferenceCollection.Add(reference, name);
+                dataSourceReferenceCollection[reference] = name;
 
             StiCsvDatabase dataBase = new StiCsvDatabase();
             StiCsvSource dataSource = new StiCsvSource();
@@ -1039,7 +1143,10 @@ namespace Stimulsoft.Report.Import
             }
 
             if (!string.IsNullOrEmpty(reference) && !string.IsNullOrEmpty(name))
-                dataSourceReferenceCollection.Add(reference, name);
+                dataSourceReferenceCollection[reference] = name;
+
+            // the views of a source are looked for among its own queries
+            queryCollection.Clear();
 
             foreach (XmlNode node in baseNode.ChildNodes)
             {
@@ -1059,7 +1166,21 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            report.Dictionary.Databases.Add(dataBase);
+            // a query without a view in the schema of the results is still a source of the report
+            foreach (StiDataSource dataSource in queryCollection.Values)
+            {
+                if (!report.Dictionary.DataSources.Contains(dataSource))
+                    report.Dictionary.DataSources.Add(dataSource);
+            }
+
+            foreach (XmlNode node in baseNode.ChildNodes)
+            {
+                if (node.Name == "Relation")
+                    ProcessSqlRelation(node, dataBase.Name);
+            }
+
+            if (report.Dictionary.Databases[dataBase.Name] == null)
+                report.Dictionary.Databases.Add(dataBase);
         }
 
         private StiSqlSource ProcessQuery(XmlNode baseNode, string dataBaseName)
@@ -1121,13 +1242,13 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "ProcName":
-                        dataSource.SqlCommand = node.ChildNodes[0].Value;
+                        dataSource.SqlCommand = node.InnerText;
                         break;
 
                     case "Parameter":
                         var parameter = new StiDataParameter();
-                        parameter.Name = node.Attributes["Name"].Value;
-                        parameter.Expression = node.ChildNodes[0].Value;
+                        parameter.Name = node.Attributes["Name"]?.Value ?? string.Empty;
+                        parameter.Expression = node.InnerText;
                         if (parameter.Expression.StartsWith("(System.String)", StringComparison.InvariantCulture))
                             parameter.Type = (int)System.Data.SqlDbType.NVarChar;
                         dataSource.Parameters.Add(parameter);
@@ -1148,10 +1269,75 @@ namespace Stimulsoft.Report.Import
                 dataSource.Type = StiSqlSourceType.StoredProcedure;
             }
 
-            queryCollection.Add(dataSource.Name, dataSource);
-            dataSourseCorrectNameCollection.Add(dataSource.Name, tableName);
+            // The same query of the same source comes again with every subreport which uses it.
+            var queryName = dataSource.Name ?? string.Empty;
+            var sameSource = report.Dictionary.DataSources[queryName] as StiSqlSource;
+            if (sameSource != null && sameSource.NameInSource == dataBaseName
+                && sameSource.SqlCommand == dataSource.SqlCommand)
+            {
+                dataSource = sameSource;
+            }
+            else
+            {
+                dataSource.Name = GetUniqueDataSourceName(dataBaseName, queryName);
+                dataSource.Alias = dataSource.Name;
+            }
+
+            queryCollection[queryName] = dataSource;
+            dataSourceNameCollection[$"{dataBaseName}.{queryName}"] = dataSource.Name;
+
+            // the report which names no query of its data source reads the first one
+            if (dataSourceNameCollection[$"{dataBaseName}."] == null)
+                dataSourceNameCollection[$"{dataBaseName}."] = dataSource.Name;
+            dataSourseCorrectNameCollection[dataSource.Name] = tableName;
 
             return dataSource;
+        }
+
+        // The name of a query is unique only inside of its source, the name of a source of the report must be
+        // unique in the whole report.
+        private string GetUniqueDataSourceName(string dataBaseName, string queryName)
+        {
+            if (string.IsNullOrEmpty(queryName))
+                queryName = "Query";
+
+            if (report.Dictionary.DataSources[queryName] == null)
+                return queryName;
+
+            var baseName = $"{dataBaseName}_{queryName}";
+            var name = baseName;
+            var index = 2;
+
+            while (report.Dictionary.DataSources[name] != null)
+            {
+                name = $"{baseName}{index}";
+                index++;
+            }
+            return name;
+        }
+
+        private string GetDataSourceName(string reference, string dataMember)
+        {
+            // the data source which the file does not describe has no name
+            var dataBaseName = dataSourceReferenceCollection[reference ?? string.Empty] as string ?? string.Empty;
+            var name = dataSourceNameCollection[$"{dataBaseName}.{dataMember}"] as string;
+            if (name != null)
+                return name;
+
+            // without a member it is the source itself
+            if (string.IsNullOrEmpty(dataMember))
+                return dataBaseName;
+
+            // "Customers.CustomersOrders" is the detail of the relation "CustomersOrders" of the query "Customers"
+            var parts = dataMember.Split('.');
+            name = dataSourceNameCollection[$"{dataBaseName}.{parts[0]}"] as string;
+
+            for (var index = 1; index < parts.Length && name != null; index++)
+            {
+                string detailName;
+                name = relationDetails.TryGetValue($"{name}.{parts[index]}", out detailName) ? detailName : null;
+            }
+            return name ?? dataMember;
         }
 
         private void ProcessSqlParameters(XmlNode baseNode, StiReport report, StiSqlSource dataSource)
@@ -1383,6 +1569,10 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            // a view without its query, or the source which the report already has
+            if (dataSource == null || report.Dictionary.DataSources.Contains(dataSource))
+                return;
+
             foreach (XmlNode node in baseNode.ChildNodes)
             {
                 switch (node.Name)
@@ -1405,24 +1595,19 @@ namespace Stimulsoft.Report.Import
                             }
                         }
 
-                        var newColumn = new StiDataColumn(fieldName);
-                        newColumn.Name = fieldName;
-
                         Type newType = Type.GetType(type);
 
                         if (newType == null)
                             newType = Type.GetType("System.Object");
 
-                        newColumn.Type = newType;
-
-                        dataSource.Columns.Add(newColumn);
+                        // the name of a column of the database can have spaces, the name in the report can't
+                        AddColumn(dataSource, fieldName, newType);
 
                         break;
                 }
             }
 
-            if (dataSource != null)
-                report.Dictionary.DataSources.Add(dataSource);
+            report.Dictionary.DataSources.Add(dataSource);
         }
 
         private void ProcessSchema(XmlNode baseNode, StiFileDataSource dataSourse)
@@ -1701,11 +1886,11 @@ namespace Stimulsoft.Report.Import
 
             if (dataSourceReferenceCollection.Count > 0 && string.IsNullOrEmpty(dataSourceReference)
                 && !string.IsNullOrEmpty(dataSourceRef) && string.IsNullOrEmpty(dataMember))
-                mainDataSourceName = dataSourceReferenceCollection[dataSourceRef].ToString();
+                mainDataSourceName = dataSourceReferenceCollection[dataSourceRef] as string ?? mainDataSourceName;
 
             else if (dataSourceReferenceCollection.Count > 0 && string.IsNullOrEmpty(dataSourceReference)
                 && !string.IsNullOrEmpty(dataSourceRef) && !string.IsNullOrEmpty(dataMember))
-                mainDataSourceName = dataMember;
+                mainDataSourceName = GetDataSourceName(dataSourceRef, dataMember);
 
             border = new StiBorder(borderSide, borderColor, borderWidth, borderDashStyle);
 
@@ -1849,14 +2034,27 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            var textFormat = baseNode.Attributes["TextFormatString"]?.Value;
+            string bindingReference = null;
+
             foreach (XmlNode node in baseNode.ChildNodes)
             {
                 switch (node.Name)
                 {
                     case "ExpressionBindings":
-                        ProcessExpressionBindings(node, component);
+                        ProcessExpressionBindings(node, component, textFormat);
+                        break;
+
+                    case "DataBindings":
+                        bindingReference = ProcessDataBindings(node, component);
                         break;
                 }
+            }
+
+            foreach (XmlNode node in baseNode.ChildNodes)
+            {
+                if (node.Name == "Summary")
+                    ProcessSummary(node, component, bindingReference);
             }
 
             CheckExpression(component);
@@ -2532,22 +2730,38 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            for (int indexRow = 0; indexRow < rows.Count; indexRow++)
+            var rowsCount = cells != null ? cells.GetLength(0) : 0;
+            var columnsCount = cells != null ? cells.GetLength(1) : 0;
+            var rowTop = 0d;
+
+            for (int indexRow = 0; indexRow < rowsCount; indexRow++)
             {
                 var posX = 0d;
+                var rowBottom = rowTop;
 
-                for (int indexColumn = 0; indexColumn < rows[0].Count; indexColumn++)
+                for (int indexColumn = 0; indexColumn < columnsCount; indexColumn++)
                 {
                     StiComponent component = cells[indexRow, indexColumn];
 
                     if (component != null)
                     {
                         if (indexRow > 0)
+                        {
+                            // a row can have less cells than the first one: then there is no cell above
+                            var upperCell = cells[indexRow - 1, indexColumn];
+                            var top = upperCell != null
+                                ? upperCell.ClientRectangle.Y + upperCell.ClientRectangle.Height
+                                : rowTop;
+
                             component.ClientRectangle = new RectangleD(
                                 posX,
-                                cells[indexRow - 1, indexColumn].ClientRectangle.Y + cells[indexRow - 1, indexColumn].ClientRectangle.Height,
+                                top,
                                 component.ClientRectangle.Width,
                                 component.ClientRectangle.Height);
+                        }
+
+                        if (component.Bottom > rowBottom)
+                            rowBottom = component.Bottom;
 
                         component.Linked = true;
 
@@ -2560,6 +2774,8 @@ namespace Stimulsoft.Report.Import
                     if (component != null)
                         posX += component.ClientRectangle.Width;
                 }
+
+                rowTop = rowBottom;
             }
 
             container.Components.Add(tablePanel);
@@ -2616,9 +2832,14 @@ namespace Stimulsoft.Report.Import
                 {
                     if (rowSpans[spanIndex] > 1)
                     {
+                        // a span can go below the last row, and a row below can have less cells
                         for (int index = rowIndex + 1; index < rowIndex + rowSpans[spanIndex]; index++)
                         {
-                            tableCellsRowSpanCollection[index][spanIndex] = 0;
+                            if (index >= tableCellsRowSpanCollection.Count)
+                                break;
+
+                            if (spanIndex < tableCellsRowSpanCollection[index].Count)
+                                tableCellsRowSpanCollection[index][spanIndex] = 0;
                         }
                     }
                 }
@@ -2676,7 +2897,7 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            var rowHeight = tableHeight / (allTableRowsWeight / weight);
+            var rowHeight = GetWeightPart(tableHeight, allTableRowsWeight, weight);
             tableRowsHeightCollection.Add(rowHeight);
 
             foreach (XmlNode node in baseNode.ChildNodes)
@@ -2889,7 +3110,7 @@ namespace Stimulsoft.Report.Import
                         }
 
                         if (!string.IsNullOrEmpty(propertyName) && propertyName == "Text")
-                            textFromDataBinding = $"{{{propertyValue}}}";
+                            textFromDataBinding = propertyValue;
 
                         break;
                 }
@@ -2954,8 +3175,6 @@ namespace Stimulsoft.Report.Import
                         if (isFontNeedChange)
                             newText.Font = font;
 
-                        if (!string.IsNullOrEmpty(textFromDataBinding))
-                            newText.Text = textFromDataBinding;
                     }
                     else
                     {
@@ -2991,8 +3210,9 @@ namespace Stimulsoft.Report.Import
                 if (isFontNeedChange)
                     newText.Font = font;
 
-                if (!string.IsNullOrEmpty(textFromDataBinding))
-                    newText.Text = textFromDataBinding;
+                var bindingReference = !string.IsNullOrEmpty(textFromDataBinding) ? ResolveField(textFromDataBinding) : null;
+                if (bindingReference != null)
+                    newText.Text = $"{{{bindingReference}}}";
 
                 panel.Components.Add(newText);
 
@@ -3003,6 +3223,7 @@ namespace Stimulsoft.Report.Import
                 panel.Name = CheckComponentName($"{name}Panel");
 
             var maxItemHeight = rowHeight;
+            var cellWidth = GetWeightPart(rowWidth, rowWeight, weight);
 
             foreach (var item in panel.Components)
             {
@@ -3012,7 +3233,7 @@ namespace Stimulsoft.Report.Import
                 {
                     var g = Graphics.FromImage(new Bitmap(1, 1));
 
-                    var correctString = StringWordWrap(t.Text, t.Font, (float)(rowWidth / (rowWeight / weight) -
+                    var correctString = StringWordWrap(t.Text, t.Font, (float)(cellWidth -
                         t.Margins.Left - t.Margins.Right), 1000, false, measureCoeff);
 
                     var size = MeasureSize(correctString, t.Font);
@@ -3027,11 +3248,11 @@ namespace Stimulsoft.Report.Import
                     maxItemHeight = comp.ClientRectangle.Height;
             }
 
-            if (rowCellsCount == 1 || (rowCellsCount > 1 && rowWidth / (rowWeight / weight) > rowWidth))
+            if (rowCellsCount == 1 || (rowCellsCount > 1 && cellWidth > rowWidth))
                 panel.ClientRectangle = new RectangleD(0, 0, rowWidth, maxItemHeight);
 
             else
-                panel.ClientRectangle = new RectangleD(0, 0, rowWidth / (rowWeight / weight), maxItemHeight);
+                panel.ClientRectangle = new RectangleD(0, 0, cellWidth, maxItemHeight);
 
             if (isDefaultCellText && panel.Components.Count == 1)
             {
@@ -3041,7 +3262,7 @@ namespace Stimulsoft.Report.Import
             return panel;
         }
 
-        private void ProcessExpressionBindings(XmlNode baseNode, StiText component)
+        private void ProcessExpressionBindings(XmlNode baseNode, StiText component, string textFormat)
         {
             var itemIndex = 1;
 
@@ -3049,13 +3270,13 @@ namespace Stimulsoft.Report.Import
             {
                 if (node.Name == $"Item{itemIndex}")
                 {
-                    ProcessExpressionItem(node, component);
+                    ProcessExpressionItem(node, component, textFormat);
                     itemIndex++;
                 }
             }
         }
 
-        private void ProcessExpressionItem(XmlNode baseNode, StiText component)
+        private void ProcessExpressionItem(XmlNode baseNode, StiText component, string textFormat)
         {
             var eventName = "";
             var propertyName = "";
@@ -3082,7 +3303,7 @@ namespace Stimulsoft.Report.Import
             if (!string.IsNullOrEmpty(propertyName) && !string.IsNullOrEmpty(expression))
             {
                 if (propertyName == "Text")
-                    component.Text = $"[{expression}]";
+                    SetExpressionText(component, expression, textFormat);
             }
         }
 
@@ -3094,10 +3315,10 @@ namespace Stimulsoft.Report.Import
             crossTable.CanGrow = true;
 
             if (dataSourceReferenceCollection.Count > 0)
-                currentDataSourceName = dataSourceReferenceCollection[dataSourceRef].ToString();
+                currentDataSourceName = dataSourceReferenceCollection[dataSourceRef] as string ?? currentDataSourceName;
 
             if (!string.IsNullOrEmpty(dataMember))
-                currentDataSourceName = (string)dataSourseCorrectNameCollection[dataMember];
+                currentDataSourceName = dataSourseCorrectNameCollection[dataMember] as string ?? currentDataSourceName;
 
             crossTable.DataSourceName = currentDataSourceName;
 
@@ -3473,7 +3694,7 @@ namespace Stimulsoft.Report.Import
                 (
                 leftTitle.ClientRectangle.Width + defaultCellMargin,
                 0,
-                columnWidthCollection[0] + 30,
+                (columnWidthCollection.Count > 0 ? columnWidthCollection[0] : 0) + 30,
                 10
                 );
 
@@ -3729,15 +3950,6 @@ namespace Stimulsoft.Report.Import
             return resultRtf;
         }
 
-        private void CheckExpression(StiText label)
-        {
-            if (label.Text.ToString().StartsWith("[") && !label.Text.ToString().StartsWith("[sumCount"))
-            {
-                var text = label.Text.ToString().Replace("[", "").Replace("]", "");
-                label.Text = new StiExpression($"{{{mainDataSourceName}.{text}}}");
-            }
-        }
-
         private void TextHorizontalAlignment(IStiTextHorAlignment component, string horizontalAlignment)
         {
             var horAlign = StiTextHorAlignment.Left;
@@ -3878,6 +4090,9 @@ namespace Stimulsoft.Report.Import
 
                     for (int index = rowIndex; index <= rowIndex + rowSpan - 1; index++)
                     {
+                        if (index >= tableRowsHeightCollection.Count)
+                            break;
+
                         newCellHeight += tableRowsHeightCollection[index];
                     }
 
@@ -4021,6 +4236,15 @@ namespace Stimulsoft.Report.Import
                     }
                 }
             }
+        }
+
+        // The part of the size which a row or a cell takes by its weight. A weight of zero gives no size.
+        private static double GetWeightPart(double size, double allWeight, double weight)
+        {
+            if (allWeight <= 0 || weight <= 0 || double.IsNaN(allWeight) || double.IsNaN(weight))
+                return 0;
+
+            return size * weight / allWeight;
         }
 
         private void AddComponent(StiComponent component, StiPanel mainPanel)
@@ -4649,6 +4873,26 @@ namespace Stimulsoft.Report.Import
             return result;
         }
 
+        private static XmlDocument LoadXml(byte[] bytes)
+        {
+            var settings = new XmlReaderSettings
+            {
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null
+            };
+            var doc = new XmlDocument();
+            doc.XmlResolver = null;
+
+            using (var stream = new MemoryStream(bytes))
+            using (var reader = XmlReader.Create(stream, settings))
+            {
+                doc.Load(reader);
+            }
+            return doc;
+        }
+
         private static bool IsXml(byte[] data)
         {
             return (data != null) && (data.Length > 11) && (IsXml2(data, 0) || (data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF
@@ -4661,10 +4905,30 @@ namespace Stimulsoft.Report.Import
                 && data[offset + 4] == 0x6c;
         }
 
+        private string CheckStyleName(string baseName)
+        {
+            return StiNameCreation.CreateName(report, baseName, false, true, true);
+        }
+
+        // The components are collected apart from the report, so the report can't say whether a name is taken.
         private string CheckComponentName(string baseName)
         {
-            string newName = StiNameCreation.CreateName(report, baseName, false, true, true);
-            if (newName == baseName) return baseName;
+            var correctName = CorrectName(baseName);
+            if (correctName.Length == 0)
+                correctName = "Component";
+
+            var checkedName = StiNameCreation.CreateName(report, correctName, false, true, true);
+            if (string.IsNullOrEmpty(checkedName))
+                checkedName = correctName;
+
+            var newName = checkedName;
+            var index = 2;
+
+            while (!componentNames.Add(newName))
+            {
+                newName = $"{checkedName}_{index}";
+                index++;
+            }
             return newName;
         }
         #endregion
@@ -4691,8 +4955,16 @@ namespace Stimulsoft.Report.Import
                 }
                 else
                 {
-                    var helper = new StiDevExpressHelper();
-                    helper.ProcessFile(bytes, report, errors);
+                    try
+                    {
+                        var helper = new StiDevExpressHelper();
+                        helper.ProcessFile(bytes, report, errors);
+                    }
+                    catch (XmlException e)
+                    {
+                        errors.Add($"The file is not a valid XML document: {e.Message}");
+                        report = null;
+                    }
                 }
                 return new StiImportResult(report, errors);
             }

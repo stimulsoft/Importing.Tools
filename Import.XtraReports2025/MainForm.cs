@@ -324,10 +324,19 @@ namespace Import.XtraReports
                 log.OpenLog("Converting ...");
                 Application.DoEvents();
 
-                var helper = new StiDevExpressHelper();
-                var report = new StiReport();
-                var errorList = new List<string>();
-                helper.ProcessFile(bytes, report, errorList);
+                var result = StiDevExpressHelper.Import(bytes);
+                var report = result.Report;
+
+                // a file of the old format or a broken one gives no report, only the reason
+                if (report == null)
+                {
+                    foreach (var error in result.Errors)
+                    {
+                        log.CurrentNode.Text += error;
+                    }
+                    log.CloseLog();
+                    return;
+                }
 
                 log.CurrentNode.Text += "OK";
                 log.CloseLog();
