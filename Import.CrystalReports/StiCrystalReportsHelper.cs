@@ -108,6 +108,8 @@ namespace Import.CrystalReports
         private ArrayList summaryFieldsList = null;
         private ArrayList subreportsList = null;
         private HashSet<StiPage> fittedSubreportPages = new HashSet<StiPage>();
+        private HashSet<string> linkedParameters = new HashSet<string>();
+        private Dictionary<string, string> linkedParameterSources = new Dictionary<string, string>();
         private StiReport stimulReport = null;
         private ArrayList dataSourcesOnThisPage = null;
         #endregion
@@ -1343,6 +1345,9 @@ namespace Import.CrystalReports
             log.CloseNode();
 
             log.OpenNode("Parameter Fields");
+            if (!isSubReport)
+                CollectLinkedParameters(crystalReport);
+
             foreach (ParameterFieldDefinition parameter in crystalReport.DataDefinition.ParameterFields)
             {
                 StiVariable variable = new StiVariable("ParameterField");
@@ -1371,11 +1376,12 @@ namespace Import.CrystalReports
                 }
                 variable.ReadOnly = false;
                 variable.InitBy = StiVariableInitBy.Value;
-                variable.RequestFromUser = true;
+                variable.RequestFromUser = !linkedParameters.Contains(parameterName);
                 //variable.Value = string.Empty;
                 stimulReport.Dictionary.Variables.Add(variable);
 
-                var parameterReference = new StiCrystalReference(parameterName, variable.Type);
+                var referenceName = GetLinkedParameterSource(variable) ?? parameterName;
+                var parameterReference = new StiCrystalReference(referenceName, variable.Type);
                 if (parameter.DiscreteOrRangeKind == DiscreteOrRangeKind.RangeValue)
                 {
                     variable.Type = GetRangeType(variable.Type);
@@ -1392,7 +1398,7 @@ namespace Import.CrystalReports
                 ApplyParameterValues(variable, parameter);
 
                 //htVariableConversion.Add("?" + parameter.ParameterFieldName, parameterName);
-                htVariableConversion["?" + parameter.ParameterFieldName] = parameterName;
+                htVariableConversion["?" + parameter.ParameterFieldName] = referenceName;
 
                 log.WriteNode("Parameter Field: ", parameterName);
             }

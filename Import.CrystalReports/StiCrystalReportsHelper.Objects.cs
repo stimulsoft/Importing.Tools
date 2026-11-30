@@ -37,6 +37,7 @@ using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
 using Import.CrystalReports.Formulas;
 using Stimulsoft.Report.Components;
+using Stimulsoft.Report.Dictionary;
 using Ras = CrystalDecisions.ReportAppServer.ReportDefModel;
 
 namespace Import.CrystalReports
@@ -297,6 +298,9 @@ namespace Import.CrystalReports
                 if (variable == null)
                     continue;
 
+                if (LinkParameterToParameter(variable, field))
+                    continue;
+
                 pendingTranslations.Add(() =>
                 {
                     var expression = TranslateFormula(field, subReport.Name + "." + parameterName,
@@ -317,6 +321,87 @@ namespace Import.CrystalReports
                         Expression = code
                     });
                 });
+            }
+        }
+
+        /// <summary>
+        /// A link from a parameter of the main report, {?User} to {?ID} of the subreport. A parameter of the
+        /// subreport object sets the variable when the subreport prints, but the SQL of the subreport is run
+        /// earlier, with the empty variable, and a link between two multi-value parameters was not set at all:
+        /// the type of a list has no code of a cast. The parameter of the subreport gets no variable of its own,
+        /// the subreport reads the variable of the main report: it has the value from the start and for any type.
+        /// An expression variable would not do, the compilation drops the expression of a list.
+        /// </summary>
+        private bool LinkParameterToParameter(StiVariable variable, string field)
+        {
+            if (!field.StartsWith("{?") || !field.EndsWith("}"))
+                return false;
+
+            var sourceName = htVariableConversion[field.Substring(1, field.Length - 2)] as string;
+            if (sourceName == null)
+                return false;
+
+            // The parameters of one name share one variable, the link is already there
+            if (sourceName == variable.Name)
+                return true;
+
+            var source = stimulReport.Dictionary.Variables[sourceName];
+            if (source == null || source.Type != variable.Type || !linkedParameters.Contains(variable.Name))
+                return false;
+
+            linkedParameterSources[variable.Name] = sourceName;
+            stimulReport.Dictionary.Variables.Remove(variable);
+            return true;
+        }
+
+        /// <summary>
+        /// The page of a subreport is imported after the main report and creates the variables of its parameters
+        /// again. A parameter linked to a parameter of the main report gives the name of that variable instead
+        /// and its own variable is removed.
+        /// </summary>
+        private string GetLinkedParameterSource(StiVariable variable)
+        {
+            string sourceName;
+            if (!linkedParameterSources.TryGetValue(variable.Name, out sourceName))
+                return null;
+
+            stimulReport.Dictionary.Variables.Remove(variable);
+            return sourceName;
+        }
+
+        /// <summary>
+        /// The variables of the parameters of the subreports which get their values by the links. Crystal doesn't
+        /// ask the user for them, but every parameter was requested from the user: the dialog showed the dates
+        /// twice. A parameter of the main report with the same name shares the variable and stays requested.
+        /// </summary>
+        private void CollectLinkedParameters(ReportDocument crystalReport)
+        {
+            linkedParameters.Clear();
+            linkedParameterSources.Clear();
+
+            var ownNames = new HashSet<string>();
+            foreach (ParameterFieldDefinition parameter in crystalReport.DataDefinition.ParameterFields)
+            {
+                var name = GetParameterVariableName(parameter.ParameterFieldName);
+                if (string.IsNullOrEmpty(parameter.ReportName))
+                    ownNames.Add(name);
+
+                else if (IsLinkedParameter(parameter))
+                    linkedParameters.Add(name);
+            }
+
+            linkedParameters.ExceptWith(ownNames);
+        }
+
+        private static bool IsLinkedParameter(ParameterFieldDefinition parameter)
+        {
+            try
+            {
+                return parameter.IsLinked();
+            }
+            catch
+            {
+                return false;
             }
         }
 

@@ -70,7 +70,11 @@ namespace Import.CrystalReports
 
         private const string ConnectionOdbc = "ODBC (RDO)";
 
-        private static readonly Regex CommandParameter = new Regex(@"\{\?([^}]+)\}|[{}]", RegexOptions.Compiled);
+        private const string SqlServerDateFormat = "yyyyMMdd HH:mm:ss";
+
+        private const string SqlDateFormat = "yyyy-MM-dd HH:mm:ss";
+
+        private static readonly Regex CommandParameter =new Regex(@"\{\?([^}]+)\}|[{}]", RegexOptions.Compiled);
 
         private static readonly Dictionary<string, RasData.CrDateConditionEnum> DatePeriods =
             new Dictionary<string, RasData.CrDateConditionEnum>(StringComparer.OrdinalIgnoreCase)
@@ -346,7 +350,8 @@ namespace Import.CrystalReports
             if (command != null)
             {
                 var text = command.CommandText ?? string.Empty;
-                source.SqlCommand = CommandParameter.Replace(text, ReplaceCommandParameter);
+                source.SqlCommand = CommandParameter.Replace(text, match => ReplaceCommandParameter(match, source,
+                    isQuoted: match.Index > 0 && text[match.Index - 1] == '\''));
                 return;
             }
 
@@ -377,18 +382,47 @@ namespace Import.CrystalReports
         /// the text of the SQL as Crystal does. Any other brace is a character of the SQL, like the escape of ODBC
         /// {oj ...} (G0146): Stimulsoft would take it for an expression, so it is printed by an expression.
         /// </summary>
-        private string ReplaceCommandParameter(Match match)
+        private string ReplaceCommandParameter(Match match, StiSqlSource source, bool isQuoted)
         {
             if (match.Groups[1].Success)
             {
                 var variable = FindParameterVariable(match.Groups[1].Value);
                 if (variable != null)
-                    return "{" + variable + "}";
+                    return GetCommandParameterCode(variable, source, isQuoted);
 
                 warningList.Add(StiWarning.GetWarningFormula("SQL", $"Unknown parameter {match.Value}"));
             }
 
             return EscapeBraces(match.Value);
+        }
+
+        /// <summary>
+        /// Crystal writes a date parameter into the SQL as a literal of a date and a multi-value parameter as the
+        /// list of its values. Stimulsoft inserts the text of the value: a date came in the format of the culture
+        /// without quotes, "30.11.2026 00:00:00", and the query failed with a syntax error. So a date is formatted
+        /// and quoted, and a list is joined by ToQueryString. A parameter which the author of the SQL has quoted
+        /// stays as it is, it is a text for Crystal too.
+        /// </summary>
+        private string GetCommandParameterCode(string variableName, StiSqlSource source, bool isQuoted)
+        {
+            if (isQuoted)
+                return "{" + variableName + "}";
+
+            var type = stimulReport.Dictionary.Variables[variableName]?.Type;
+            if (type == typeof(DateTime))
+            {
+                // SQL Server reads a date with dashes by the language of the login, without them always as ymd
+                var format = source.GetType() == typeof(StiSqlSource) ? SqlServerDateFormat : SqlDateFormat;
+                return "'{" + variableName + ".ToString(\"" + format + "\")}'";
+            }
+
+            if (type == typeof(StringList))
+                return "{" + variableName + ".ToQueryString(\"'\")}";
+
+            if (type != null && typeof(IStiList).IsAssignableFrom(type))
+                return "{" + variableName + ".ToQueryString()}";
+
+            return "{" + variableName + "}";
         }
 
         /// <summary>
