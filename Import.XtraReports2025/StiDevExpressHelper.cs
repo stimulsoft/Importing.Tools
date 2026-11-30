@@ -42,6 +42,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
 using static Stimulsoft.Report.Images.StiReportImages;
@@ -1281,13 +1282,21 @@ namespace Stimulsoft.Report.Import
                         dataSource.SqlCommand = node.InnerText;
                         break;
 
+                    case "Sql":
+                        dataSource.SqlCommand = node.InnerText.Trim();
+                        break;
+
                     case "Parameter":
-                        var parameter = new StiDataParameter();
-                        parameter.Name = node.Attributes["Name"]?.Value ?? string.Empty;
-                        parameter.Expression = node.InnerText;
-                        if (parameter.Expression.StartsWith("(System.String)", StringComparison.InvariantCulture))
-                            parameter.Type = (int)System.Data.SqlDbType.NVarChar;
-                        dataSource.Parameters.Add(parameter);
+                        ProcessQueryParameter(node, dataSource);
+                        break;
+
+                    case "Columns":
+                    case "Filter":
+                    case "GroupFilter":
+                    case "Grouping":
+                    case "Sorting":
+                    case "Meta":
+                        // the parts of a query of the query builder, GetSelectQuery reads them
                         break;
 
                     default:
@@ -1298,7 +1307,8 @@ namespace Stimulsoft.Report.Import
 
             if (type == "SelectQuery")
             {
-                dataSource.SqlCommand = $"select * from {tableName}";
+                var selectQuery = GetSelectQuery(baseNode);
+                dataSource.SqlCommand = selectQuery.Length > 0 ? selectQuery : $"select * from {tableName}";
             }
             if (type == "StoredProcQuery")
             {
@@ -1473,7 +1483,7 @@ namespace Stimulsoft.Report.Import
                 switch (node.Name)
                 {
                     case "Parameters":
-                        connectionString = ProcessSqlConnectionParameters(node);
+                        connectionString = ProcessSqlConnectionParameters(node, providerKey);
                         break;
 
                     default:
@@ -1482,82 +1492,28 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            return connectionString;
+            // the provider of XPO is not a part of a connection string of ADO.NET
+            return Regex.Replace(connectionString, "XpoProvider=[^;]*;?", string.Empty, RegexOptions.IgnoreCase);
         }
 
-        private string ProcessSqlConnectionParameters(XmlNode baseNode)
+        private string ProcessSqlConnectionParameters(XmlNode baseNode, string providerKey)
         {
-            var server = "";
-            var database = "";
-            var useIntegratedSecurity = "true";
-            var readOnly = "1";
-            var generateConnectionHelper = "false";
-            var userID = "";
-            var password = "";
+            var parameters = new Dictionary<string, string>();
 
             foreach (XmlNode node in baseNode.ChildNodes)
             {
-                switch (node.Name)
+                if (node.Name != "Parameter")
                 {
-                    case "Parameter":
-                        var parameterName = "";
-                        var parameterValue = "";
-
-                        foreach (XmlNode nodee in node.Attributes)
-                        {
-                            switch (nodee.Name)
-                            {
-                                case "Name":
-                                    parameterName = nodee.Value;
-                                    break;
-
-                                case "Value":
-                                    parameterValue = nodee.Value;
-                                    break;
-
-                                default:
-                                    ThrowError(baseNode.Name, "#" + nodee.Name);
-                                    break;
-                            }
-                        }
-
-                        switch (parameterName)
-                        {
-                            case "server":
-                                server = parameterValue;
-                                break;
-                            case "database":
-                                database = parameterValue;
-                                break;
-                            case "useIntegratedSecurity":
-                                useIntegratedSecurity = parameterValue;
-                                break;
-                            case "read only":
-                                readOnly = node.Value;
-                                break;
-                            case "generateConnectionHelper":
-                                generateConnectionHelper = parameterValue;
-                                break;
-                            case "userId":
-                                userID = parameterValue;
-                                break;
-                            case "password":
-                                password = parameterValue;
-                                break;
-                        }
-
-                        break;
-
-                    default:
-                        ThrowError(baseNode.Name, node.Name);
-                        break;
+                    ThrowError(baseNode.Name, node.Name);
+                    continue;
                 }
+
+                var parameterName = node.Attributes["Name"]?.Value;
+                if (!string.IsNullOrEmpty(parameterName))
+                    parameters[parameterName.ToLowerInvariant()] = node.Attributes["Value"]?.Value ?? string.Empty;
             }
 
-            var connectionString = $"Server={server};Initial Catalog={database};Integrated Security={useIntegratedSecurity};" +
-                $"User ID={userID};Password={password};";
-
-            return connectionString;
+            return GetConnectionString(parameters, providerKey);
         }
 
         private void ResultSchema(XmlNode baseNode, StiReport report)

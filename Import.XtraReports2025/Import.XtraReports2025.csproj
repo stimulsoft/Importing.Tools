@@ -97,6 +97,7 @@
     <Compile Include="StiDevExpressHelper.Bands.cs" />
     <Compile Include="StiDevExpressHelper.Controls.cs" />
     <Compile Include="StiDevExpressHelper.Data.cs" />
+    <Compile Include="StiDevExpressHelper.Sql.cs" />
     <Compile Include="StiDevExpressExpressionTranslator.cs" />
     <Compile Include="StiTreeViewLog.cs" />
   </ItemGroup>
