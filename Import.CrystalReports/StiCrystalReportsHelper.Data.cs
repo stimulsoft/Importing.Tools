@@ -37,6 +37,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
+using Import.CrystalReports.Formulas;
 using Stimulsoft.Report;
 using Stimulsoft.Report.Components;
 using Stimulsoft.Report.Dictionary;
@@ -372,9 +373,95 @@ namespace Import.CrystalReports
             if (string.IsNullOrEmpty(name))
                 name = table.Name;
 
-            source.SqlCommand = source is StiOdbcSource || source is StiOleDbSource || source is StiOracleSource
+            tableSources.Add(source);
+
+            source.SqlCommand = UsesQuotedNames(source)
                 ? $"select * from \"{name}\""
                 : $"select * from [{name}]";
+        }
+
+        /// <summary>
+        /// Crystal sends the record selection to the server, the imported report read the whole table and filtered
+        /// the rows by the data band: a report of one user for a week loaded the activity of all the users for all
+        /// the time. The part of the selection which has a certain form in SQL is kept for the query of the table;
+        /// the filter of the band stays and decides, the query only reads fewer rows.
+        /// </summary>
+        private void AddSqlSelection(StiDataBand dataBand, string text)
+        {
+            var source = stimulReport.Dictionary.DataSources[dataBand.DataSourceName] as StiSqlSource;
+            if (source == null)
+                return;
+
+            var filter = new StiCrystalSqlFilter(resolver, reference => GetSqlColumn(source, reference),
+                source.GetType() == typeof(StiSqlSource) ? SqlServerDateFormat : SqlDateFormat);
+
+            // A second selection of one source means two bands, see ApplySqlSelections
+            sqlSelections[source] = sqlSelections.ContainsKey(source) ? null : filter.Translate(text);
+        }
+
+        /// <summary>
+        /// The name of a field in the query of the table of the source. A field of a parent table which is the key
+        /// of the link is the same value as the column of the link in this table: {Users.ID} for Activity.UserID.
+        /// </summary>
+        private string GetSqlColumn(StiSqlSource source, StiCrystalReference reference)
+        {
+            var columnName = reference.DataSourceName == source.Name ? reference.ColumnName : null;
+            if (columnName == null)
+            {
+                foreach (StiDataRelation relation in stimulReport.Dictionary.Relations)
+                {
+                    if (relation.ChildSource != source || relation.ParentSource?.Name != reference.DataSourceName ||
+                        relation.ParentColumns == null || relation.ChildColumns == null)
+                        continue;
+
+                    var index = Array.IndexOf(relation.ParentColumns, reference.ColumnName);
+                    if (index >= 0 && index < relation.ChildColumns.Length)
+                        columnName = relation.ChildColumns[index];
+                }
+            }
+
+            var column = columnName != null ? source.Columns[columnName] : null;
+            if (column == null || column is StiCalcDataColumn || string.IsNullOrEmpty(column.NameInSource))
+                return null;
+
+            return UsesQuotedNames(source) ? $"\"{column.NameInSource}\"" : $"[{column.NameInSource}]";
+        }
+
+        private static bool UsesQuotedNames(StiSqlSource source)
+        {
+            return source is StiOdbcSource || source is StiOleDbSource || source is StiOracleSource;
+        }
+
+        /// <summary>
+        /// Adds the kept selections to the queries when all the pages are imported. A source may be read by several
+        /// bands with their own selections (the report and its subreports share the tables of one name), by a
+        /// chart, or as a parent table of another band; one condition in its query would take rows from the others.
+        /// So only a table which a single data band reads gets the condition.
+        /// </summary>
+        private void ApplySqlSelections()
+        {
+            foreach (var pair in sqlSelections)
+            {
+                var source = pair.Key;
+                if (pair.Value == null || !tableSources.Contains(source) || !HasSingleConsumer(source))
+                    continue;
+
+                source.SqlCommand += " where " + pair.Value;
+            }
+        }
+
+        private bool HasSingleConsumer(StiSqlSource source)
+        {
+            var consumers = stimulReport.GetComponents().OfType<IStiDataSource>()
+                .Count(c => c.DataSourceName == source.Name);
+            if (consumers != 1)
+                return false;
+
+            if (stimulReport.Dictionary.Relations.Cast<StiDataRelation>().Any(r => r.ParentSource == source))
+                return false;
+
+            return !stimulReport.Dictionary.DataSources.Cast<StiDataSource>()
+                .Any(s => s != source && s is StiVirtualSource && ((StiVirtualSource)s).NameInSource == source.Name);
         }
 
         /// <summary>

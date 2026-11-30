@@ -656,6 +656,7 @@ namespace Import.CrystalReports
 
                 dataBand.Filters.Add(new StiFilter(expression.Code));
                 dataBand.FilterOn = true;
+                AddSqlSelection(dataBand, text);
                 AddChartRecordSelection(expression.Code);
             });
         }

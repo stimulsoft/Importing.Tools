@@ -109,6 +109,8 @@ namespace Import.CrystalReports
         private ArrayList subreportsList = null;
         private HashSet<StiPage> fittedSubreportPages = new HashSet<StiPage>();
         private HashSet<string> linkedParameters = new HashSet<string>();
+        private Dictionary<StiSqlSource, string> sqlSelections = new Dictionary<StiSqlSource, string>();
+        private HashSet<StiSqlSource> tableSources = new HashSet<StiSqlSource>();
         private Dictionary<string, string> linkedParameterSources = new Dictionary<string, string>();
         private StiReport stimulReport = null;
         private ArrayList dataSourcesOnThisPage = null;
@@ -424,6 +426,8 @@ namespace Import.CrystalReports
                     }
                 }
 
+                sqlSelections.Clear();
+                tableSources.Clear();
                 AddPage(stimulReport.Pages[0], crystalReport, false, log);
 
                 if ((crystalReport.Subreports != null) && (crystalReport.Subreports.Count > 0))
@@ -436,6 +440,8 @@ namespace Import.CrystalReports
                         log.CloseNode();
                     }
                 }
+
+                ApplySqlSelections();
 
 
                 log.OpenNode("Warnings");
