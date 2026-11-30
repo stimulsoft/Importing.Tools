@@ -255,6 +255,9 @@ namespace Stimulsoft.Report.Import
             {
                 if (node.Name == "CalculatedFields")
                     ProcessCalculatedFields(node);
+
+                if (node.Name == "FormattingRuleSheet")
+                    ProcessFormattingRuleSheet(node);
             }
 
             foreach (XmlNode node in rootNode.ChildNodes)
@@ -267,6 +270,7 @@ namespace Stimulsoft.Report.Import
 
                     case "Parameters":
                     case "CalculatedFields":
+                    case "FormattingRuleSheet":
                     case "ComponentStorage":
                     case "StyleSheet":
                         //already processed
@@ -305,6 +309,7 @@ namespace Stimulsoft.Report.Import
                 variable.Name = parameterName;
                 variable.Type = GetParameterType(node);
                 SetParameterValue(variable, node.Attributes["ValueInfo"]?.Value);
+                SetParameterExpression(node, variable);
 
                 var description = node.Attributes["Description"]?.Value;
                 if (!string.IsNullOrEmpty(description))
@@ -1000,6 +1005,8 @@ namespace Stimulsoft.Report.Import
             if (createdBand != null)
             {
                 SetBandProperties(baseNode, createdBand);
+                SetOddEvenStyles(baseNode, createdBand);
+                ProcessPropertyBindings(baseNode, createdBand);
                 ProcessSubBands(baseNode, createdBand, report, foreColor, font);
             }
         }
@@ -1922,6 +1929,7 @@ namespace Stimulsoft.Report.Import
                 mainDataSourceName = GetDataSourceName(dataSourceRef, dataMember);
 
             border = new StiBorder(borderSide, borderColor, borderWidth, borderDashStyle);
+            var firstIndex = container.Components.Count;
 
             if (itemType == "XRLabel")
                 ProcessTextBox(baseNode, itemName, text, locationFloat, sizeF, padding, border, container, foreColor, backColor,
@@ -1978,6 +1986,10 @@ namespace Stimulsoft.Report.Import
             if (itemType == "XRSubreport")
                 ProcessSubreport(baseNode, itemName, locationFloat, sizeF, container, report, backColor, styleName);
 
+            for (var index = firstIndex; index < container.Components.Count; index++)
+            {
+                SetControlProperties(baseNode, container.Components[index]);
+            }
         }
 
         private void ProcessSubreport(XmlNode baseNode, string itemName, string locationFloat, string sizeF, StiContainer container, StiReport report, Color backColor, string styleName)
@@ -2974,6 +2986,8 @@ namespace Stimulsoft.Report.Import
                     item.ClientRectangle.Width,
                     maxItemHeight);
             }
+
+            SetRowProperties(baseNode, panels);
 
             return panels;
         }

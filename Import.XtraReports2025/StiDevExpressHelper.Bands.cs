@@ -356,6 +356,7 @@ namespace Stimulsoft.Report.Import
                     }
 
                     SetBandProperties(subBandNode, childBand);
+                    ProcessPropertyBindings(subBandNode, childBand);
 
                     List<StiChildBand> childBands;
                     if (!subBands.TryGetValue(band, out childBands))
