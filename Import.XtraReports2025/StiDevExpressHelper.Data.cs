@@ -64,6 +64,11 @@ namespace Stimulsoft.Report.Import
         private HashSet<StiText> translatedTexts = new HashSet<StiText>();
         // the parameters which have many values: the variables of them are lists
         private HashSet<string> listParameters = new HashSet<string>();
+        // The parameters of a subreport which the main report binds to its fields and parameters: the name
+        // of a parameter -> the reference to its value. The second one is of the subreport which is read now.
+        private Dictionary<StiSubReport, Dictionary<string, string>> subreportParameters =
+            new Dictionary<StiSubReport, Dictionary<string, string>>();
+        private Dictionary<string, string> parameterAliases;
         private List<string> jsonTables;
         private bool jsonHasRootTable;
         private bool allowNewColumns = true;
@@ -436,6 +441,52 @@ namespace Stimulsoft.Report.Import
             return typeof(StringList);
         }
 
+        /// <summary>
+        /// The bindings of the parameters of a subreport: a parameter takes a field of the row of the main
+        /// report, or a parameter of the main report. Returns the references to these values.
+        /// </summary>
+        private Dictionary<string, string> GetParameterBindings(XmlNode subreportNode)
+        {
+            var bindings = new Dictionary<string, string>();
+
+            foreach (XmlNode node in subreportNode.ChildNodes)
+            {
+                if (node.Name != "ParameterBindings")
+                    continue;
+
+                foreach (XmlNode bindingNode in node.ChildNodes)
+                {
+                    var name = bindingNode.Attributes?["ParameterName"]?.Value;
+                    var member = bindingNode.Attributes?["DataMember"]?.Value;
+                    string reference = null;
+
+                    if (string.IsNullOrEmpty(name))
+                        continue;
+
+                    if (!string.IsNullOrEmpty(member))
+                    {
+                        reference = ResolveField(member);
+                    }
+                    else
+                    {
+                        var parameterNode = FindStorageItem(bindingNode, bindingNode.Attributes["Parameter"]?.Value);
+                        var parameterName = parameterNode?.Attributes["Name"]?.Value;
+
+                        if (!string.IsNullOrEmpty(parameterName))
+                            reference = ResolveField("Parameters." + parameterName);
+                    }
+
+                    if (reference != null)
+                        bindings[name] = reference;
+
+                    else
+                        errorList.Add($"The binding of the parameter '{name}' of a subreport is not imported.");
+                }
+            }
+
+            return bindings;
+        }
+
         private static XmlNode FindStorageItem(XmlNode node, string reference)
         {
             if (string.IsNullOrEmpty(reference))
@@ -756,6 +807,10 @@ namespace Stimulsoft.Report.Import
                 var parameterName = path.Substring(11);
                 if (parameterName.Length == 0 || CorrectName(parameterName) != parameterName)
                     return null;
+
+                string alias;
+                if (parameterAliases != null && parameterAliases.TryGetValue(parameterName, out alias))
+                    return alias;
 
                 // a parameter which the report does not declare gets its value from the application
                 if (report.Dictionary.Variables[parameterName] == null)

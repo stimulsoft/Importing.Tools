@@ -475,6 +475,50 @@ namespace Stimulsoft.Report.Import
         }
         #endregion
 
+        #region Methods.Messages
+        /// <summary>
+        /// Returns the message of the log for a node which the import does not read, or null for a node
+        /// which has nothing to import: a reference number, a setting of the designer.
+        /// </summary>
+        private static string GetNodeMessage(string baseNodeName, string nodeName)
+        {
+            switch (nodeName.TrimStart('#'))
+            {
+                case "Ref":
+                case "StringFormat":
+                case "BorderStyle":
+                case "BorderWidthSerializable":
+                case "Padding":
+                case "StylePriority":
+                case "Table":
+                case "Tables":
+                case "FromAppConfig":
+                case "Extensions":
+                case "ParameterPanelLayoutItems":
+                case "ParameterBindings":
+                case "ExportOptions":
+                case "DefaultPrinterSettingsUsing":
+                    return null;
+
+                case "Scripts":
+                    return "The scripts are not imported.";
+
+                case "Watermark":
+                case "Watermarks":
+                    return "The watermark is not imported.";
+
+                case "CrossBandControls":
+                    return "The cross-band lines and boxes are not imported.";
+
+                case "ImageResources":
+                    return "The image resources of the report are not imported.";
+
+                default:
+                    return $"The node '{baseNodeName}.{nodeName}' is not imported.";
+            }
+        }
+        #endregion
+
         #region Methods.Styles
         /// <summary>
         /// A style changes only the properties which it defines.

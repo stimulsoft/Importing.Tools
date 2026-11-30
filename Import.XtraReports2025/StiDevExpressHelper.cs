@@ -123,6 +123,9 @@ namespace Stimulsoft.Report.Import
                 report.Pages.Add(subPage);
                 subReport.SubReportPage = subPage;
 
+                // the parameters of the subreport which the main report binds are read as their values
+                subreportParameters.TryGetValue(subReport, out parameterAliases);
+
                 foreach (XmlNode node in baseNode.ChildNodes)
                 {
                     switch (node.Name)
@@ -131,11 +134,16 @@ namespace Stimulsoft.Report.Import
                             ProcessPage(node, report, subPage);
                             break;
 
+                        case "ParameterBindings":
+                            break;
+
                         default:
                             ThrowError(baseNode.Name, node.Name);
                             break;
                     }
                 }
+
+                parameterAliases = null;
             }
         }
 
@@ -780,6 +788,8 @@ namespace Stimulsoft.Report.Import
 
                     dataBand.Components.Add(comp);
                 }
+
+                SetChartMasters(dataBand);
 
                 if (container.GetType() == typeof(StiPage))
                     detailBandsCollection.Add(dataBand);
@@ -2016,10 +2026,19 @@ namespace Stimulsoft.Report.Import
                 if (reportSourceUrl.EndsWith(".repx"))
                     reportSourceUrl = reportSourceUrl.Substring(0, reportSourceUrl.Length - 4) + "mrt";
                 subReport.SubReportUrl = reportSourceUrl;
+
+                foreach (var binding in GetParameterBindings(baseNode))
+                {
+                    var parameter = new StiParameter();
+                    parameter.Name = binding.Key;
+                    parameter.Expression = new StiExpression(binding.Value);
+                    subReport.Parameters.Add(parameter);
+                }
             }
             else
             {
                 //internal subreport, process later
+                subreportParameters[subReport] = GetParameterBindings(baseNode);
                 subreports.Add(subReport);
                 subreportsNodes.Add(baseNode);
             }
@@ -2528,20 +2547,8 @@ namespace Stimulsoft.Report.Import
         {
             var component = new StiChart();
             component.Name = CheckComponentName(itemName);
-
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "Parameters":
-                        ProcessChartParameters(node, component);
-                        break;
-
-                    case "Chart":
-                        ProcessChartOptions(node, component);
-                        break;
-                }
-            }
+            component.Border = border;
+            ProcessChartData(baseNode, component);
 
             ClientRectangle(locationFloat, sizeF, component);
 
@@ -2551,192 +2558,6 @@ namespace Stimulsoft.Report.Import
                 style.SetStyleToComponent(component);
 
             container.Components.Add(component);
-        }
-
-        private void ProcessChartParameters(XmlNode baseNode, StiChart container)
-        {
-            var itemIndex = 1;
-
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                if (node.Name == $"Item{itemIndex}")
-                {
-                    ProcessChartItem(node, container);
-                    itemIndex++;
-                }
-            }
-        }
-
-        private void ProcessChartItem(XmlNode baseNode, StiChart chart)
-        {
-            var name = "";
-            var dataSource = "";
-            var dataMember = "";
-
-            foreach (XmlNode node in baseNode.Attributes)
-            {
-                switch (node.Name)
-                {
-                    case "Name":
-                        name = node.Value;
-                        break;
-
-                    case "DataSource":
-                        dataSource = node.Value;
-                        break;
-
-                    case "DataMember":
-                        dataMember = node.Value;
-                        break;
-                }
-            }
-        }
-
-        private void ProcessChartOptions(XmlNode baseNode, StiChart chart)
-        {
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "DataContainer":
-                        ProcessDataContainer(node, chart);
-                        break;
-
-                    case "Diagram":
-                        ProcessDiagram(node, chart);
-                        break;
-
-                    case "Legend":
-                        //ProcessLegend(node, component);
-                        break;
-
-                    case "OptionsPrint":
-                        //ProcessOptionsPrint(node, component);
-                        break;
-                }
-            }
-        }
-
-        private void ProcessDataContainer(XmlNode baseNode, StiChart chart)
-        {
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "SeriesSerializable":
-                        ProcessSeriesSerializable(node, chart);
-                        break;
-                }
-            }
-        }
-
-        private void ProcessSeriesSerializable(XmlNode baseNode, StiChart chart)
-        {
-            var itemIndex = 1;
-
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                if (node.Name == $"Item{itemIndex}")
-                {
-                    ProcessSeriesSerializableItem(node, chart);
-                    itemIndex++;
-                }
-            }
-        }
-
-        private void ProcessSeriesSerializableItem(XmlNode baseNode, StiChart chart)
-        {
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "View":
-                        ProcessView(node, chart);
-                        break;
-                }
-            }
-        }
-
-        private void ProcessView(XmlNode baseNode, StiChart chart)
-        {
-            var name = "Bar";
-
-            foreach (XmlNode node in baseNode.Attributes)
-            {
-                switch (node.Name)
-                {
-                    case "TypeNameSerializable":
-                        name = node.Value;
-                        break;
-                }
-            }
-
-            if (name == "Bar")
-            {
-                var area = new StiClusteredColumnArea();
-                var series = new StiClusteredColumnSeries();
-                chart.Area = area;
-                chart.Series.Add(series);
-            }
-            else if (name == "StackedBarSeriesView")
-            {
-                var area = new StiStackedColumnArea();
-                var series = new StiStackedColumnSeries();
-                chart.Area = area;
-                chart.Series.Add(series);
-            }
-        }
-
-        private void ProcessDiagram(XmlNode baseNode, StiChart chart)
-        {
-            var type = "";
-            var axisX = "";
-            var axisY = "";
-
-            foreach (XmlNode node in baseNode.Attributes)
-            {
-                switch (node.Name)
-                {
-                    case "TypeNameSerializable":
-                        type = node.Value;
-                        break;
-                }
-            }
-
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "AxisX":
-                        axisX = ProcessAxis(node);
-                        break;
-
-                    case "AxisY":
-                        axisY = ProcessAxis(node);
-                        break;
-
-                    case "DefaultPane":
-                        //ProcessPane(node, chart);
-                        break;
-                }
-            }
-        }
-
-        private string ProcessAxis(XmlNode baseNode)
-        {
-            var visibleInPanesSerializable = "0";
-
-            foreach (XmlNode node in baseNode.Attributes)
-            {
-                switch (node.Name)
-                {
-                    case "VisibleInPanesSerializable":
-                        visibleInPanesSerializable = node.Value;
-                        break;
-                }
-            }
-
-            return visibleInPanesSerializable;
         }
 
         private void ProcessTable(XmlNode baseNode, string itemName, StiBorder border, string locationFloat, string sizeF,
@@ -4822,16 +4643,11 @@ namespace Stimulsoft.Report.Import
 
         private void ThrowError(string baseNodeName, string nodeName, string message1)
         {
-            string message = null;
-            if (message1 == null)
-            {
-                message = string.Format("Node not supported: {0}.{1}", baseNodeName, nodeName);
-            }
-            else
-            {
-                message = string.Format("{0}", message1);
-            }
-            errorList.Add(message);
+            var message = message1 ?? GetNodeMessage(baseNodeName, nodeName);
+
+            // a report repeats the same node in every control, one message is enough
+            if (message != null && !errorList.Contains(message))
+                errorList.Add(message);
         }
 
         private string StringWordWrap(string textString, Font font, float availableWidth, float availableHeight, bool needHeightCutting,
