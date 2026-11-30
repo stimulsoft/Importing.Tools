@@ -107,6 +107,7 @@ namespace Import.CrystalReports
         private int groupFieldsCounter = 0;
         private ArrayList summaryFieldsList = null;
         private ArrayList subreportsList = null;
+        private HashSet<StiPage> fittedSubreportPages = new HashSet<StiPage>();
         private StiReport stimulReport = null;
         private ArrayList dataSourcesOnThisPage = null;
         #endregion
@@ -474,6 +475,37 @@ namespace Import.CrystalReports
 		}
 
         #region Adds
+        /// <summary>
+        /// A report with the default paper size (or with a size which PaperKind doesn't know) has no name of the
+        /// paper, and the page kept the size of a new page: Letter instead of A4. Crystal gives the size of the
+        /// content of such a page, so the page is this content plus the margins.
+        /// </summary>
+        private static void SetPageSizeByContent(StiPage page, ReportDocument crystalReport)
+        {
+            var contentWidth = crystalReport.PrintOptions.PageContentWidth;
+            var contentHeight = crystalReport.PrintOptions.PageContentHeight;
+            if (contentWidth <= 0 || contentHeight <= 0)
+                return;
+
+            page.PageWidth = Math.Round(contentWidth * unit + page.Margins.Left + page.Margins.Right, 2);
+            page.PageHeight = Math.Round(contentHeight * unit + page.Margins.Top + page.Margins.Bottom, 2);
+        }
+
+        /// <summary>
+        /// The page of a subreport had the size of a new page, and the engine renders the bands by the width of
+        /// this page: the objects to the right of it were cut off, though the subreport object is wider. The page
+        /// takes the width of the widest object which shows it.
+        /// </summary>
+        private static void SetSubreportPageWidth(StiPage page, double width, HashSet<StiPage> fittedPages)
+        {
+            if (width <= 0)
+                return;
+
+            var pageWidth = Math.Round(width + page.Margins.Left + page.Margins.Right, 2);
+            if (fittedPages.Add(page) || pageWidth > page.PageWidth)
+                page.PageWidth = pageWidth;
+        }
+
         private void AddPage(StiPage page, ReportDocument crystalReport, bool isSubReport, IStiTreeLog log)
         {
             InitFormulas(page);
@@ -528,6 +560,9 @@ namespace Import.CrystalReports
                     page.Orientation = StiPageOrientation.Portrait;
                 }
 	            log.WriteNode("Page Orientation: ", page.Orientation);
+
+                if (page.PaperSize == PaperKind.Custom)
+                    SetPageSizeByContent(page, crystalReport);
 
 	            log.CloseNode();
             }
@@ -1410,6 +1445,7 @@ namespace Import.CrystalReports
             if (!isSubReport)
             {
                 subreportsList = new ArrayList();
+                fittedSubreportPages.Clear();
                 if ((crystalReport.Subreports != null) && (crystalReport.Subreports.Count > 0))
                 {
                     for (int indexSubreport = 0; indexSubreport < crystalReport.Subreports.Count; indexSubreport++)
@@ -2291,6 +2327,9 @@ namespace Import.CrystalReports
             subReport.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj.Border));
 
             ConvertProperties(subReport, obj);
+            if (pageIndex != 0)
+                SetSubreportPageWidth(stimulReport.Pages[pageIndex], subReport.Width, fittedSubreportPages);
+
             ApplySubreportLinks(subReport, obj);
 
             return subReport;

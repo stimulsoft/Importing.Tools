@@ -931,6 +931,39 @@ namespace Import.CrystalReports.Formulas
         }
 
         /// <summary>
+        /// Count(Split(text, delimiter)) and UBound of it. The arguments of a call are translated first, and a bare
+        /// Split has no type of an array to return, so the formula failed before Count was reached. The number of
+        /// the items is the number of the delimiters plus one: the text without the delimiters is shorter by their
+        /// total length; an empty text has no items in Crystal. A check of an address before taking its part, if Count(Split(url, "/")) >= 1, left the
+        /// group of a subreport without its formula.
+        /// </summary>
+        private StiCrystalExpression TranslateSplitCount(string lowerName, List<StiCrystalNode> argumentNodes)
+        {
+            if (lowerName != "count" && lowerName != "ubound" || argumentNodes.Count != 1)
+                return null;
+
+            var call = argumentNodes[0];
+            if (call.Kind != StiCrystalNodeKind.Call || !string.Equals(call.Text, "split",
+                StringComparison.OrdinalIgnoreCase) || call.Children.Count != 2)
+                return null;
+
+            var text = TranslateNode(call.Children[0]);
+            var delimiter = TranslateNode(call.Children[1]);
+            if (text.Type != typeof(string) || string.IsNullOrEmpty(delimiter.Literal))
+                return null;
+
+            var operand = text.ToOperand();
+            var removed = $"{operand}.Length - {operand}.Replace({delimiter.Code}, \"\").Length";
+            var length = delimiter.Literal.Length;
+            var count = length == 1
+                ? $"{removed} + 1"
+                : $"({removed}) / {length.ToString(CultureInfo.InvariantCulture)} + 1";
+            var code = $"({operand}.Length == 0 ? 0 : {count})";
+
+            return new StiCrystalExpression(code, typeof(int), isAtomic: true);
+        }
+
+        /// <summary>
         /// Adds and subtracts numbers, concatenates strings, adds days to a date and subtracts dates.
         /// The difference of two dates is the number of days.
         /// </summary>

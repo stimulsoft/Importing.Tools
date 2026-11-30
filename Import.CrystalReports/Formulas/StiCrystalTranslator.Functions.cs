@@ -80,6 +80,10 @@ namespace Import.CrystalReports.Formulas
             if (lowerName == "switch")
                 return TranslateSwitch(argumentNodes, position);
 
+            var splitCount = TranslateSplitCount(lowerName, argumentNodes);
+            if (splitCount != null)
+                return splitCount;
+
             var args = argumentNodes.Select(TranslateNode).ToList();
             var result = TranslateStringFunction(lowerName, args, position)
                 ?? TranslateDateFunction(lowerName, args, position)
