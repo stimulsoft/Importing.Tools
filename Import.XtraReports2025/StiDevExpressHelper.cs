@@ -258,6 +258,8 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            ProcessFederations();
+
             // a list of values of a parameter can come from a data source, so the sources are read first
             foreach (XmlNode node in rootNode.ChildNodes)
             {
@@ -1102,9 +1104,16 @@ namespace Stimulsoft.Report.Import
                     var dataXML = LoadXml(Convert.FromBase64String(base64));
                     var rootNode = dataXML.DocumentElement;
 
-                    ProcessCsvDataSource(rootNode, report, reff);
+                    if (IsExcelFile(rootNode.GetAttribute("FileName")))
+                        ProcessExcelDataSource(rootNode, reff);
+
+                    else
+                        ProcessCsvDataSource(rootNode, report, reff);
                 }
             }
+
+            if (dataType == "DevExpress.DataAccess.DataFederation.FederationDataSource" && !string.IsNullOrEmpty(base64))
+                federationNodes.Add(LoadXml(Convert.FromBase64String(base64)).DocumentElement);
 
             if (dataType == "DevExpress.DataAccess.Json.JsonDataSource" && !string.IsNullOrEmpty(base64))
             {
@@ -1206,7 +1215,9 @@ namespace Stimulsoft.Report.Import
         private void ProcessSqlDataSource(XmlNode baseNode, StiReport report, string reference)
         {
             var name = "";
-            StiSqlDatabase dataBase = new StiSqlDatabase();
+            sqlProvider = GetSqlProvider(baseNode);
+
+            StiSqlDatabase dataBase = CreateSqlDatabase();
             dataBase.Name = "db";
             dataBase.Alias = "db";
 
@@ -1272,7 +1283,7 @@ namespace Stimulsoft.Report.Import
         {
             var type = "SelectQuery";
             var tableName = "";
-            var dataSource = new StiSqlSource();
+            var dataSource = CreateSqlSource();
             dataSource.NameInSource = dataBaseName;
 
             foreach (XmlNode node in baseNode.Attributes)
@@ -1355,7 +1366,7 @@ namespace Stimulsoft.Report.Import
 
             if (type == "SelectQuery")
             {
-                var selectQuery = GetSelectQuery(baseNode);
+                var selectQuery = ConvertSqlQuotes(GetSelectQuery(baseNode));
                 dataSource.SqlCommand = selectQuery.Length > 0 ? selectQuery : $"select * from {tableName}";
             }
             if (type == "StoredProcQuery")
@@ -2492,23 +2503,11 @@ namespace Stimulsoft.Report.Import
         {
             var component = new StiBarCode();
             component.Name = CheckComponentName(itemName);
-
-            foreach (XmlNode node in baseNode.ChildNodes)
-            {
-                switch (node.Name)
-                {
-                    case "Symbology":
-                        ProcessSymbology(node, component);
-                        break;
-                }
-            }
-
+            component.BarCodeType = CreateBarCodeType(FindChild(baseNode, "Symbology"), component.Name);
             component.Code = new StiBarCodeExpression(text);
             component.BackColor = backColor;
             component.ForeColor = foreColor;
-
-            HorizontalAlignment(component, textAlignment);
-            VerticalAlignment(component, textAlignment);
+            SetBarCodeProperties(baseNode, component);
 
             var style = report.Styles[styleName];
 
@@ -2518,28 +2517,6 @@ namespace Stimulsoft.Report.Import
             ClientRectangle(locationFloat, sizeF, component);
 
             container.Components.Add(component);
-        }
-
-        private void ProcessSymbology(XmlNode baseNode, StiBarCode component)
-        {
-            var name = "Code93";
-            var wideNarrowRatio = "";
-
-            foreach (XmlNode node in baseNode.Attributes)
-            {
-                switch (node.Name)
-                {
-                    case "Name":
-                        name = node.Value;
-                        break;
-
-                    case "WideNarrowRatio":
-                        wideNarrowRatio = node.Value;
-                        break;
-                }
-            }
-
-            BarcodeType(component, name);
         }
 
         private void ProcessChart(XmlNode baseNode, string itemName, StiBorder border, string locationFloat, string sizeF,
@@ -4603,37 +4580,6 @@ namespace Stimulsoft.Report.Import
                 component = new StiShape { ShapeType = new StiVerticalLineShapeType() };
 
             return component;
-        }
-
-        private void BarcodeType(StiBarCode component, string typeName)
-        {
-            if (typeName == "Code93") component.BarCodeType = new StiCode93BarCodeType();
-            else if (typeName == "Code93Extended") component.BarCodeType = new StiCode93ExtBarCodeType();
-            else if (typeName == "CodeMSI") component.BarCodeType = new StiMsiBarCodeType();
-            else if (typeName == "EAN8") component.BarCodeType = new StiEAN8BarCodeType();
-            else if (typeName == "EAN13") component.BarCodeType = new StiEAN13BarCodeType();
-            else if (typeName == "EAN128") component.BarCodeType = new StiEAN128AutoBarCodeType();
-            else if (typeName == "Postnet") component.BarCodeType = new StiPostnetBarCodeType();
-            else if (typeName == "UPCA") component.BarCodeType = new StiUpcABarCodeType();
-            else if (typeName == "UPCSupplement5") component.BarCodeType = new StiUpcSup5BarCodeType();
-            else if (typeName == "UPCSupplement2") component.BarCodeType = new StiUpcSup2BarCodeType();
-            else if (typeName == "Code39") component.BarCodeType = new StiCode39BarCodeType();
-            else if (typeName == "Code39Extended") component.BarCodeType = new StiCode39ExtBarCodeType();
-            else if (typeName == "Codabar") component.BarCodeType = new StiCodabarBarCodeType();
-            else if (typeName == "Code11") component.BarCodeType = new StiCode11BarCodeType();
-            else if (typeName == "Interleaved2of5") component.BarCodeType = new StiInterleaved2of5BarCodeType();
-            else if (typeName == "PDF417") component.BarCodeType = new StiPdf417BarCodeType();
-            else if (typeName == "DataMatrix") component.BarCodeType = new StiDataMatrixBarCodeType();
-            else if (typeName == "QRCode") component.BarCodeType = new StiQRCodeBarCodeType();
-            else if (typeName == "IntelligentMail") component.BarCodeType = new StiIntelligentMail4StateBarCodeType();
-            else if (typeName == "DataMatrixGS1") component.BarCodeType = new StiGS1DataMatrixBarCodeType();
-            else if (typeName == "ITF14") component.BarCodeType = new StiITF14BarCodeType();
-            else if (typeName == "Pharmacode") component.BarCodeType = new StiPharmacodeBarCodeType();
-            else if (typeName == "Code128") component.BarCodeType = new StiCode128AutoBarCodeType();
-            else if (typeName == "UPCE0") component.BarCodeType = new StiUpcEBarCodeType();
-            else if (typeName == "UPCE1") component.BarCodeType = new StiUpcEBarCodeType();
-            else if (typeName == "Matrix2of5") component.BarCodeType = new StiStandard2of5BarCodeType();
-            else component.BarCodeType = new StiCode93BarCodeType();
         }
 
         private void ThrowError(string baseNodeName, string nodeName)

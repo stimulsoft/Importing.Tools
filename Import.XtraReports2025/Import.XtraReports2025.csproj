@@ -101,9 +101,11 @@
     <None Include="stimulsoft.snk" />
     <Compile Include="StiDevExpressHelper.cs" />
     <Compile Include="StiDevExpressHelper.Bands.cs" />
+    <Compile Include="StiDevExpressHelper.BarCodes.cs" />
     <Compile Include="StiDevExpressHelper.Charts.cs" />
     <Compile Include="StiDevExpressHelper.Controls.cs" />
     <Compile Include="StiDevExpressHelper.Data.cs" />
+    <Compile Include="StiDevExpressHelper.Sources.cs" />
     <Compile Include="StiDevExpressHelper.Sql.cs" />
     <Compile Include="StiDevExpressExpressionTranslator.cs" />
     <Compile Include="StiTreeViewLog.cs" />

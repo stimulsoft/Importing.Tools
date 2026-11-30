@@ -662,6 +662,12 @@ namespace Stimulsoft.Report.Import
             }
         }
 
+        // The number of the type of a parameter belongs to the provider: only the types of MS SQL are known.
+        private int GetProviderParameterType(string typeName)
+        {
+            return sqlProvider.Length == 0 ? GetSqlParameterType(typeName) : 0;
+        }
+
         /// <summary>
         /// A parameter of a query: "(System.Int32)(?orderId)" is the type and the expression of its value,
         /// which is a parameter of the report as a rule.
@@ -677,12 +683,12 @@ namespace Stimulsoft.Report.Import
 
             if (match.Success)
             {
-                parameter.Type = GetSqlParameterType(match.Groups[1].Value);
+                parameter.Type = GetProviderParameterType(match.Groups[1].Value);
                 parameter.Expression = TranslateExpression(match.Groups[2].Value, parameter.Name) ?? string.Empty;
             }
             else if (type == "DevExpress.DataAccess.Expression")
             {
-                parameter.Type = (int)SqlDbType.Variant;
+                parameter.Type = GetProviderParameterType(string.Empty);
                 parameter.Expression = text.Length > 0
                     ? TranslateExpression(text, parameter.Name) ?? string.Empty
                     : string.Empty;
@@ -694,7 +700,7 @@ namespace Stimulsoft.Report.Import
                 var isNumber = typeName.StartsWith("Int", StringComparison.Ordinal) || typeName == "Decimal" ||
                     typeName == "Double" || typeName == "Single";
 
-                parameter.Type = GetSqlParameterType(typeName);
+                parameter.Type = GetProviderParameterType(typeName);
 
                 if (typeName == "Boolean")
                     parameter.Expression = text.ToLowerInvariant();
@@ -756,8 +762,23 @@ namespace Stimulsoft.Report.Import
             parameters.TryGetValue("password", out password);
             parameters.TryGetValue("useintegratedsecurity", out integratedSecurity);
 
-            if (string.Equals(providerKey, "SQLite", StringComparison.OrdinalIgnoreCase))
+            var provider = (providerKey ?? string.Empty).ToLowerInvariant();
+
+            if (provider.Contains("sqlite"))
                 return $"Data Source={database};";
+
+            if (provider.Contains("oracle"))
+                return $"Data Source={server};User Id={userId};Password={password};";
+
+            // the other servers take the same parts under the names which all of them know
+            if (provider.Length > 0 && !provider.Contains("mssql"))
+            {
+                string port;
+                parameters.TryGetValue("port", out port);
+                var portPart = string.IsNullOrEmpty(port) ? string.Empty : $"Port={port};";
+
+                return $"Server={server};{portPart}Database={database};User Id={userId};Password={password};";
+            }
 
             if (!string.IsNullOrEmpty(userId))
                 return $"Server={server};Initial Catalog={database};User ID={userId};Password={password};";
