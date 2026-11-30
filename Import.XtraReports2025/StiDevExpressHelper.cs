@@ -81,12 +81,12 @@ namespace Stimulsoft.Report.Import
         private List<StiPageFooterBand> pageFooterBandsCollection = new List<StiPageFooterBand>();
         private List<StiDataBand> verticalDetailBandsCollection = new List<StiDataBand>();
         private List<StiDataBand> detailReportDetailBandsCollection = new List<StiDataBand>();
-        private List<StiReportTitleBand> detailReportReportHeaderBandsCollection = new List<StiReportTitleBand>();
+        private List<StiBand> detailReportReportHeaderBandsCollection = new List<StiBand>();
         private List<StiGroupHeaderBand> detailReportGroupHeaderBandsCollection = new List<StiGroupHeaderBand>();
         private List<StiPanel> detailReportDetailReportBandsCollection = new List<StiPanel>();
         private List<StiDataBand> detailReportVerticalDetailBandsCollection = new List<StiDataBand>();
         private List<StiGroupFooterBand> detailReportGroupFooterBandsCollection = new List<StiGroupFooterBand>();
-        private List<StiReportSummaryBand> detailReportReportFooterBandsCollection = new List<StiReportSummaryBand>();
+        private List<StiBand> detailReportReportFooterBandsCollection = new List<StiBand>();
         private List<StiSubReport> subreports = new List<StiSubReport>();
         private List<XmlNode> subreportsNodes = new List<XmlNode>();
         private HashSet<string> componentNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -183,6 +183,10 @@ namespace Stimulsoft.Report.Import
 
                     case "DataMember":
                         dataMember = node.Value;
+                        break;
+
+                    case "FilterString":
+                        levelFilter = node.Value;
                         break;
                 }
             }
@@ -329,20 +333,15 @@ namespace Stimulsoft.Report.Import
 
             if (container.GetType() == typeof(StiPage))
             {
-                foreach (var band in topMarginBandsCollection)
-                    container.Components.Add(band);
+                ArrangeGroups(groupHeaderBandsCollection, groupFooterBandsCollection);
+                ArrangeDetailReports(detailReportBandsCollection);
+                ApplySorting(detailBandsCollection);
 
-                foreach (var band in reportHeaderBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in pageHeaderBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in groupHeaderBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in detailBandsCollection)
-                    container.Components.Add(band);
+                AddBands(container, topMarginBandsCollection);
+                AddBands(container, reportHeaderBandsCollection);
+                AddBands(container, pageHeaderBandsCollection);
+                AddBands(container, groupHeaderBandsCollection);
+                AddBands(container, detailBandsCollection);
 
                 foreach (var panel in detailReportBandsCollection)
                 {
@@ -352,20 +351,11 @@ namespace Stimulsoft.Report.Import
                     }
                 }
 
-                foreach (var band in verticalDetailBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in groupFooterBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in pageFooterBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in reportFooterBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in bottomMarginBandsCollection)
-                    container.Components.Add(band);
+                AddBands(container, verticalDetailBandsCollection);
+                AddBands(container, groupFooterBandsCollection);
+                AddBands(container, pageFooterBandsCollection);
+                AddBands(container, reportFooterBandsCollection);
+                AddBands(container, bottomMarginBandsCollection);
 
                 topMarginBandsCollection.Clear();
                 reportHeaderBandsCollection.Clear();
@@ -382,11 +372,13 @@ namespace Stimulsoft.Report.Import
 
             if (container.GetType() == typeof(StiPanel))
             {
-                foreach (var band in detailReportReportHeaderBandsCollection)
-                    container.Components.Add(band);
+                ArrangeGroups(detailReportGroupHeaderBandsCollection, detailReportGroupFooterBandsCollection);
+                ArrangeDetailReports(detailReportDetailReportBandsCollection);
+                ApplySorting(detailReportDetailBandsCollection);
 
-                foreach (var band in detailReportGroupHeaderBandsCollection)
-                    container.Components.Add(band);
+                AddBands(container, detailReportReportHeaderBandsCollection);
+                AddBands(container, detailReportGroupHeaderBandsCollection);
+                AddBands(container, detailReportDetailBandsCollection);
 
                 // a detail report inside of a detail report gives its bands to the same container
                 foreach (var panel in detailReportDetailReportBandsCollection)
@@ -397,17 +389,9 @@ namespace Stimulsoft.Report.Import
                     }
                 }
 
-                foreach (var band in detailReportVerticalDetailBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in detailReportGroupFooterBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in detailReportReportFooterBandsCollection)
-                    container.Components.Add(band);
-
-                foreach (var band in detailReportDetailBandsCollection)
-                    container.Components.Add(band);
+                AddBands(container, detailReportVerticalDetailBandsCollection);
+                AddBands(container, detailReportGroupFooterBandsCollection);
+                AddBands(container, detailReportReportFooterBandsCollection);
 
                 detailReportReportHeaderBandsCollection.Clear();
                 detailReportGroupHeaderBandsCollection.Clear();
@@ -618,6 +602,7 @@ namespace Stimulsoft.Report.Import
             }
 
             var border = new StiBorder(borderSide, borderColor, borderWidth, borderDashStyle);
+            StiBand createdBand = null;
 
             var panel = new StiPanel();
             panel.CanGrow = true;
@@ -658,6 +643,7 @@ namespace Stimulsoft.Report.Import
             if (bandItemType == "TopMarginBand")
             {
                 var topMarginBand = new StiOverlayBand();
+                createdBand = topMarginBand;
                 topMarginBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 topMarginBand.Height = ToHi(reportUnit, bandItemHeight);
@@ -684,12 +670,22 @@ namespace Stimulsoft.Report.Import
             }
             else if (bandItemType == "ReportHeaderBand")
             {
-                var reportTitleBand = new StiReportTitleBand();
+                // the header of a detail report is printed before the rows of every master row
+                var isDetailReport = container.GetType() == typeof(StiPanel);
+                var reportTitleBand = isDetailReport ? (StiBand)new StiHeaderBand() : new StiReportTitleBand();
+                createdBand = reportTitleBand;
                 reportTitleBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 reportTitleBand.Height = ToHi(reportUnit, bandItemHeight);
                 reportTitleBand.Brush = new StiSolidBrush(backColor);
                 reportTitleBand.CanShrink = false;
+
+                var headerBand = reportTitleBand as StiHeaderBand;
+                if (headerBand != null)
+                {
+                    headerBand.PrintOnAllPages = false;
+                    headerBand.PrintIfEmpty = true;
+                }
 
                 foreach (var comp in panel.Components)
                 {
@@ -697,7 +693,7 @@ namespace Stimulsoft.Report.Import
                 }
 
                 if (container.GetType() == typeof(StiPage))
-                    reportHeaderBandsCollection.Add(reportTitleBand);
+                    reportHeaderBandsCollection.Add((StiReportTitleBand)reportTitleBand);
 
                 if (container.GetType() == typeof(StiPanel))
                     detailReportReportHeaderBandsCollection.Add(reportTitleBand);
@@ -705,6 +701,7 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "PageHeaderBand")
             {
                 var pageHeaderBand = new StiPageHeaderBand();
+                createdBand = pageHeaderBand;
                 pageHeaderBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 pageHeaderBand.Height = ToHi(reportUnit, bandItemHeight);
@@ -721,9 +718,11 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "DetailBand")
             {
                 var dataBand = new StiDataBand();
+                createdBand = dataBand;
                 dataBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 dataBand.Height = ToHi(reportUnit, bandItemHeight);
+                ProcessSortFields(baseNode, dataBand.Name);
 
                 // the band without its data source is printed once, as the report without data
                 if (report.Dictionary.DataSources[mainDataSourceName] != null)
@@ -734,6 +733,7 @@ namespace Stimulsoft.Report.Import
 
                 levelBand = dataBand;
                 dataBand.Brush = new StiSolidBrush(backColor);
+                SetBandFilter(dataBand);
 
                 foreach (StiComponent comp in panel.Components)
                 {
@@ -771,6 +771,7 @@ namespace Stimulsoft.Report.Import
                 panelDetail.CanGrow = true;
                 panelDetail.CanShrink = true;
                 panelDetail.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}Panel");
+                SetBandLevel(baseNode, panelDetail);
 
                 // The bands of the detail report read its own data source. The bands of this level which are
                 // already collected wait aside: the nested level uses the same lists.
@@ -785,6 +786,9 @@ namespace Stimulsoft.Report.Import
                 var storedGroupFooters = TakeBands(detailReportGroupFooterBandsCollection);
                 var storedFooters = TakeBands(detailReportReportFooterBandsCollection);
                 var storedDetails = TakeBands(detailReportDetailBandsCollection);
+                var storedGroupSorts = TakeBands(groupSorts);
+                var storedDetailSorts = TakeBands(detailSorts);
+                var storedFilter = levelFilter;
 
                 if (!string.IsNullOrEmpty(bandDataSource))
                     dataSourceReference = bandDataSource;
@@ -797,6 +801,7 @@ namespace Stimulsoft.Report.Import
                     masterBand = detailBandsCollection[0];
 
                 levelBand = null;
+                levelFilter = baseNode.Attributes["FilterString"]?.Value;
 
                 foreach (XmlNode node in baseNode.ChildNodes)
                 {
@@ -819,6 +824,9 @@ namespace Stimulsoft.Report.Import
                 detailReportGroupFooterBandsCollection.AddRange(storedGroupFooters);
                 detailReportReportFooterBandsCollection.AddRange(storedFooters);
                 detailReportDetailBandsCollection.AddRange(storedDetails);
+                groupSorts.AddRange(storedGroupSorts);
+                detailSorts.AddRange(storedDetailSorts);
+                levelFilter = storedFilter;
 
                 var allPanelBandsHeight = 0d;
                 var maxPanelBandsWidth = 0d;
@@ -850,6 +858,7 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "BottomMarginBand")
             {
                 var bottomMargin = new StiOverlayBand();
+                createdBand = bottomMargin;
                 bottomMargin.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 bottomMargin.Height = ToHi(reportUnit, bandItemHeight);
@@ -878,8 +887,11 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "GroupHeaderBand")
             {
                 var groupHeaderBand = new StiGroupHeaderBand();
+                createdBand = groupHeaderBand;
                 groupHeaderBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
+                SetBandLevel(baseNode, groupHeaderBand);
+                ProcessGroupFields(baseNode, groupHeaderBand);
                 groupHeaderBand.Height = ToHi(reportUnit, bandItemHeight);
                 groupHeaderBand.Brush = new StiSolidBrush(backColor);
 
@@ -895,8 +907,10 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "GroupFooterBand")
             {
                 var groupFooterBand = new StiGroupFooterBand();
+                createdBand = groupFooterBand;
                 groupFooterBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
+                SetBandLevel(baseNode, groupFooterBand);
                 groupFooterBand.Height = ToHi(reportUnit, bandItemHeight);
                 groupFooterBand.Brush = new StiSolidBrush(backColor);
 
@@ -911,7 +925,15 @@ namespace Stimulsoft.Report.Import
             }
             else if (bandItemType == "ReportFooterBand")
             {
-                var reportSummaryBand = new StiReportSummaryBand();
+                // the footer of a detail report is printed after the rows of every master row
+                var isDetailReport = container.GetType() == typeof(StiPanel);
+                var reportSummaryBand = isDetailReport ? (StiBand)new StiFooterBand() : new StiReportSummaryBand();
+                createdBand = reportSummaryBand;
+
+                var footerBand = reportSummaryBand as StiFooterBand;
+                if (footerBand != null)
+                    footerBand.PrintIfEmpty = true;
+
                 reportSummaryBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 reportSummaryBand.Height = ToHi(reportUnit, bandItemHeight);
@@ -921,7 +943,7 @@ namespace Stimulsoft.Report.Import
                     reportSummaryBand.Components.Add(comp as StiComponent);
 
                 if (container.GetType() == typeof(StiPage))
-                    reportFooterBandsCollection.Add(reportSummaryBand);
+                    reportFooterBandsCollection.Add((StiReportSummaryBand)reportSummaryBand);
 
                 if (container.GetType() == typeof(StiPanel))
                     detailReportReportFooterBandsCollection.Add(reportSummaryBand);
@@ -929,6 +951,7 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "PageFooterBand")
             {
                 var pageFooterBand = new StiPageFooterBand();
+                createdBand = pageFooterBand;
                 pageFooterBand.Name = CheckComponentName($"{bandItemName}{bandCountForDifferentName}");
                 bandCountForDifferentName++;
                 pageFooterBand.Height = ToHi(reportUnit, bandItemHeight);
@@ -972,6 +995,12 @@ namespace Stimulsoft.Report.Import
             else if (bandItemType == "VerticalTotalBand")
             {
 
+            }
+
+            if (createdBand != null)
+            {
+                SetBandProperties(baseNode, createdBand);
+                ProcessSubBands(baseNode, createdBand, report, foreColor, font);
             }
         }
 
@@ -1898,6 +1927,11 @@ namespace Stimulsoft.Report.Import
                 ProcessTextBox(baseNode, itemName, text, locationFloat, sizeF, padding, border, container, foreColor, backColor,
                     font, textAlignment, styleName, report, "true", isBorderNeedChange, isFontNeedChange, isForeColorNeedChange,
                     isBackColorNeedChange);
+
+            if (itemType == "XRPageInfo")
+                ProcessTextBox(baseNode, itemName, GetPageInfoText(baseNode), locationFloat, sizeF, padding, border,
+                    container, foreColor, backColor, font, textAlignment, styleName, report, "true", isBorderNeedChange,
+                    isFontNeedChange, isForeColorNeedChange, isBackColorNeedChange);
 
             if (itemType == "XRCheckBox")
                 ProcessCheckBox(itemName, text, locationFloat, sizeF, isChecked, border, container, styleName, report);

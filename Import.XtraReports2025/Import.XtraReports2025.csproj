@@ -94,6 +94,7 @@
     <None Include="packages.config" />
     <None Include="stimulsoft.snk" />
     <Compile Include="StiDevExpressHelper.cs" />
+    <Compile Include="StiDevExpressHelper.Bands.cs" />
     <Compile Include="StiDevExpressHelper.Data.cs" />
     <Compile Include="StiDevExpressExpressionTranslator.cs" />
     <Compile Include="StiTreeViewLog.cs" />
