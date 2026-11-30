@@ -46,6 +46,8 @@ namespace Stimulsoft.Report.Import
     {
         #region Consts
         private const string JsonKeyColumn = "relationId";
+        // marks a field which is already a reference to a column of the report
+        private const string MasterFieldPrefix = "#";
         #endregion
 
         #region Fields
@@ -66,6 +68,10 @@ namespace Stimulsoft.Report.Import
         private StiDataBand masterBand;
         private StiDataBand levelBand;
         private static Regex embeddedFieldRegex = new Regex(@"\[([^\[\]{}]+)\]", RegexOptions.Compiled);
+        // "[][[OrderID] == [^.OrderID]]": the rows of the collection which have the key of the current row
+        private static Regex outerKeyFilterRegex = new Regex(
+            @"\[\]\[\s*(?:\[(?<key>\w+)\]\s*==?\s*\[\^\.\k<key>\]|\[\^\.(?<key>\w+)\]\s*==?\s*\[\k<key>\])\s*\]",
+            RegexOptions.Compiled);
         #endregion
 
         #region Methods.Names
@@ -576,6 +582,9 @@ namespace Stimulsoft.Report.Import
                 return parameterName;
             }
 
+            if (path.StartsWith(MasterFieldPrefix, StringComparison.Ordinal))
+                return path.Substring(MasterFieldPrefix.Length);
+
             if (path == "DataSource.CurrentRowIndex")
                 return "(Line - 1)";
 
@@ -688,8 +697,41 @@ namespace Stimulsoft.Report.Import
         /// <summary>
         /// Returns the expression of Stimulsoft, or null when the expression of DevExpress can't be translated.
         /// </summary>
+        // The rows of a detail source with the key of the current row are the rows of the current master row.
+        // The outer row can't be read inside of an aggregate, but the row of the master source can: the key
+        // is compared with the column of the master which the relation names.
+        private string ReplaceOuterKeyFilter(Match match)
+        {
+            var key = match.Groups["key"].Value;
+
+            foreach (StiDataRelation relation in report.Dictionary.Relations)
+            {
+                if (relation.ChildSource == null || relation.ChildSource.Name != mainDataSourceName ||
+                    relation.ParentSource == null || relation.ChildColumns == null || relation.ParentColumns == null)
+                    continue;
+
+                var count = Math.Min(relation.ChildColumns.Length, relation.ParentColumns.Length);
+
+                for (var index = 0; index < count; index++)
+                {
+                    if (!string.Equals(relation.ChildColumns[index], key, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var parentColumn = FindColumn(relation.ParentSource, relation.ParentColumns[index]);
+                    if (parentColumn == null)
+                        continue;
+
+                    return $"[][[{key}] == [{MasterFieldPrefix}{relation.ParentSource.Name}.{parentColumn.Name}]]";
+                }
+            }
+
+            return match.Value;
+        }
+
         private string TranslateExpression(string expression, string owner)
         {
+            expression = outerKeyFilterRegex.Replace(expression, ReplaceOuterKeyFilter);
+
             string error;
             var result = StiDevExpressExpressionTranslator.Translate(expression, ResolveField, ResolveCollection,
                 out error);

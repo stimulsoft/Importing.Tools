@@ -220,7 +220,9 @@ namespace Stimulsoft.Report.Import
             {
                 switch (node.Name)
                 {
+                    // a data source can be stored among the objects of the report too
                     case "ComponentStorage":
+                    case "ObjectStorage":
                         ProcessComponentStorage(node, report, page);
                         break;
 
@@ -273,6 +275,7 @@ namespace Stimulsoft.Report.Import
                     case "CalculatedFields":
                     case "FormattingRuleSheet":
                     case "ComponentStorage":
+                    case "ObjectStorage":
                     case "StyleSheet":
                         //already processed
                         break;
@@ -805,6 +808,12 @@ namespace Stimulsoft.Report.Import
                 masterBand = levelBand;
                 if (masterBand == null && container.GetType() == typeof(StiPage) && detailBandsCollection.Count > 0)
                     masterBand = detailBandsCollection[0];
+
+                // The rows of every master row end with a new page: the same as a new page before every
+                // master row except the first one.
+                var detailPageBreak = baseNode.Attributes["PageBreak"]?.Value ?? string.Empty;
+                if (masterBand != null && detailPageBreak.StartsWith("After", StringComparison.Ordinal))
+                    masterBand.NewPageBefore = true;
 
                 levelBand = null;
                 levelFilter = baseNode.Attributes["FilterString"]?.Value;
@@ -1876,6 +1885,9 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            // a chart or a pivot grid reads its own data source, the band of the control keeps its own one
+            var storedDataSourceName = mainDataSourceName;
+
             if (dataSourceReferenceCollection.Count > 0 && string.IsNullOrEmpty(dataSourceReference)
                 && !string.IsNullOrEmpty(dataSourceRef) && string.IsNullOrEmpty(dataMember))
                 mainDataSourceName = dataSourceReferenceCollection[dataSourceRef] as string ?? mainDataSourceName;
@@ -1946,6 +1958,8 @@ namespace Stimulsoft.Report.Import
             {
                 SetControlProperties(baseNode, container.Components[index]);
             }
+
+            mainDataSourceName = storedDataSourceName;
         }
 
         private void ProcessSubreport(XmlNode baseNode, string itemName, string locationFloat, string sizeF, StiContainer container, StiReport report, Color backColor, string styleName)
@@ -4144,6 +4158,7 @@ namespace Stimulsoft.Report.Import
                                                     item.ClientRectangle.Width,
                                                     item.ClientRectangle.Height * rowSpan
                                                     );
+                            item.Enabled = false;
                         }
 
                         var cellPanel = rows[rowIndex][cellIndex];
@@ -4155,6 +4170,10 @@ namespace Stimulsoft.Report.Import
                                             cellPanel.ClientRectangle.Width,
                                             cellPanel.ClientRectangle.Height * rowSpan
                                             );
+
+                        // the cell is covered by the cell above which spans the rows: it keeps its place in
+                        // the row and is not printed
+                        cellPanel.Enabled = false;
                     }
 
                     if (rows[rowIndex][cellIndex].Components.Count == 1)
@@ -4189,6 +4208,7 @@ namespace Stimulsoft.Report.Import
                                 panel.Border = rows[rowIndex][cellIndex].Border;
                                 panel.Components.Add(rows[rowIndex][cellIndex].Components[0]);
                                 panel.Brush = rows[rowIndex][cellIndex].Brush;
+                                panel.Enabled = rows[rowIndex][cellIndex].Enabled;
                                 panel.ClientRectangle = rows[rowIndex][cellIndex].ClientRectangle;
 
                                 tableCells[rowIndex, cellIndex] = panel;
