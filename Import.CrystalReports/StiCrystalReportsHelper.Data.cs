@@ -515,6 +515,7 @@ namespace Import.CrystalReports
 
             var group = report.DataDefinition.Groups[index];
             band.SortDirection = GetGroupSortDirection(report, group);
+            AddGroupSummarySort(band, report, group);
 
             var groupOptions = (GetRasObject(group, "RasGroup") as RasData.ISCRGroup)?.Options;
             var options = groupOptions as RasData.DateGroupOptions;
@@ -627,6 +628,177 @@ namespace Import.CrystalReports
             }
 
             return StiGroupSortDirection.Ascending;
+        }
+
+        /// <summary>
+        /// The Group Sort Expert of Crystal orders the groups by a summary, Sum ({Orders.Amount}, {Customer.Name}),
+        /// and Top N or Bottom N keeps the first N of them. The sort was not read: a list of the top customers
+        /// printed all the customers by the alphabet. The group band gets the sort by the summary; the summary
+        /// is translated later, with the other formulas.
+        /// </summary>
+        private void AddGroupSummarySort(StiGroupHeaderBand band, ReportDocument report,
+            CrystalDecisions.CrystalReports.Engine.Group group)
+        {
+            var field = group.ConditionField?.FormulaName;
+            foreach (SortField sort in report.DataDefinition.SortFields)
+            {
+                var summary = sort.Field as SummaryFieldDefinition;
+                if (sort.SortType != SortFieldType.GroupSortField || summary == null ||
+                    summary.Group?.ConditionField?.FormulaName != field)
+                    continue;
+
+                var isTop = sort.SortDirection == SortDirection.TopNOrder;
+                var isBottom = sort.SortDirection == SortDirection.BottomNOrder;
+                if (!isTop && !isBottom && sort.SortDirection != SortDirection.DescendingOrder &&
+                    sort.SortDirection != SortDirection.AscendingOrder)
+                    return;
+
+                var direction = isTop || sort.SortDirection == SortDirection.DescendingOrder
+                    ? StiGroupSortDirection.Descending
+                    : StiGroupSortDirection.Ascending;
+
+                var topSort = sort as TopBottomNSortField;
+                var count = (isTop || isBottom) && topSort != null ? topSort.NumberOfTopOrBottomNGroups : 0;
+                var discardOthers = topSort != null && topSort.EnableDiscardOtherGroups;
+                var operation = summary.Operation;
+                var value = summary.SummarizedField?.FormulaName;
+
+                pendingTranslations.Add(() =>
+                {
+                    if (!ApplyGroupSummarySort(band, operation, value, direction) || count <= 0)
+                        return;
+
+                    ApplyGroupLimit(band, count);
+                    if (!discardOthers)
+                    {
+                        warningList.Add(StiWarning.GetWarningFormula(band.Name,
+                            $"The groups after the first {count} are hidden, their common group of the others " +
+                            "is not printed"));
+                    }
+                });
+
+                return;
+            }
+        }
+
+        private bool ApplyGroupSummarySort(StiGroupHeaderBand band, SummaryOperation operation, string value,
+            StiGroupSortDirection direction)
+        {
+            var expression = TranslateFormula(value, band.Name, allowSummaries: false);
+            if (expression == null)
+                return false;
+
+            var type = GetGroupSummaryType(operation, expression.Type);
+            if (type == null)
+            {
+                warningList.Add(StiWarning.GetWarningFormula(band.Name,
+                    $"The sort of the groups by the summary {operation} is not supported"));
+                return false;
+            }
+
+            band.SummaryType = type.Value;
+            band.SummaryExpression.Value = "{" + expression.Code + "}";
+            band.SummarySortDirection = direction;
+            return true;
+        }
+
+        private static StiGroupSummaryType? GetGroupSummaryType(SummaryOperation operation, Type type)
+        {
+            var isDate = type == typeof(DateTime);
+            switch (operation)
+            {
+                case SummaryOperation.Sum:
+                    return isDate ? (StiGroupSummaryType?)null : StiGroupSummaryType.Sum;
+
+                case SummaryOperation.Average:
+                    return isDate ? StiGroupSummaryType.AvgDate : StiGroupSummaryType.Avg;
+
+                case SummaryOperation.Maximum:
+                    return isDate ? StiGroupSummaryType.MaxDate : StiGroupSummaryType.Max;
+
+                case SummaryOperation.Minimum:
+                    return isDate ? StiGroupSummaryType.MinDate : StiGroupSummaryType.Min;
+
+                case SummaryOperation.Count:
+                    return StiGroupSummaryType.Count;
+
+                case SummaryOperation.DistinctCount:
+                    return StiGroupSummaryType.CountDistinct;
+
+                case SummaryOperation.Median:
+                    return isDate ? (StiGroupSummaryType?)null : StiGroupSummaryType.Median;
+
+                case SummaryOperation.Mode:
+                    return isDate ? (StiGroupSummaryType?)null : StiGroupSummaryType.Mode;
+
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>
+        /// Top N: the engine has no limit of the groups, so the bands of a group after the first N are disabled by
+        /// a condition on the line of the group: its header, the bands of the nested groups, the details and its
+        /// footer. The line of a nested group counts through the whole report, and Crystal takes N groups in every
+        /// parent group, so a condition of the parent header remembers the line where its nested groups start.
+        /// The hidden records still come into the grand totals, as in Crystal.
+        /// </summary>
+        private void ApplyGroupLimit(StiGroupHeaderBand band, int count)
+        {
+            var bands = band.Page.Components.OfType<StiBand>().ToList();
+            var headers = bands.OfType<StiGroupHeaderBand>().ToList();
+            var footers = bands.OfType<StiGroupFooterBand>().ToList();
+            var level = headers.IndexOf(band);
+            if (level < 0)
+                return;
+
+            var line = band.Name + ".Line";
+            if (level > 0)
+            {
+                var start = new StiVariable(CrystalVariablesCategory)
+                {
+                    Name = CreateMemberName(band.Name + "Start"),
+                    Type = typeof(int),
+                    ReadOnly = false,
+                    InitBy = StiVariableInitBy.Value,
+                    Value = "1"
+                };
+                start.Alias = start.Name;
+                stimulReport.Dictionary.Variables.Add(start);
+
+                // The assignment is the whole point, the condition itself is never true
+                AddGroupLimitCondition(headers[level - 1], $"({start.Name} = {line}) < 0");
+                line = $"{line} - {start.Name} + 1";
+            }
+
+            var condition = $"{line} > {count.ToString(CultureInfo.InvariantCulture)}";
+            var first = bands.IndexOf(band);
+            var footerCount = footers.Count == headers.Count ? headers.Count - level : 0;
+            var last = footerCount > 0 ? bands.IndexOf(footers[footerCount - 1]) : bands.Count - 1;
+            for (var index = first; index <= last; index++)
+            {
+                var current = bands[index];
+                var isGroupBand = current is StiGroupHeaderBand || current is StiGroupFooterBand ||
+                    current is StiChildBand;
+                var dataBand = current as StiDataBand;
+                if (!isGroupBand && dataBand == null)
+                    continue;
+
+                AddGroupLimitCondition(current, condition);
+                if (dataBand != null)
+                    dataBand.CalcInvisible = true;
+            }
+        }
+
+        private static void AddGroupLimitCondition(StiBand band, string expression)
+        {
+            band.Conditions.Add(new StiCondition
+            {
+                Item = StiFilterItem.Expression,
+                Expression = expression,
+                Enabled = false,
+                Permissions = StiConditionPermissions.None
+            });
         }
 
         /// <summary>
