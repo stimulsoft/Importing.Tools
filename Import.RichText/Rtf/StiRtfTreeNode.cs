@@ -261,6 +261,11 @@ namespace Stimulsoft.Report.Import
         }
         #endregion
 
+        #region Properties.Data
+        //The binary data which follows the keyword "bin": a character is a byte.
+        public string Data { get; set; }
+        #endregion
+
         public StiRtfTreeNode(StiRtfNodeType nodeType, string key, bool hasParameter, int parameter)
         {
             this.children = new StiRtfNodeCollection();
@@ -277,6 +282,7 @@ namespace Stimulsoft.Report.Import
             this.key = token.Key;
             this.hasParam = token.HasParameter;
             this.param = token.Parameter;
+            this.Data = token.Data;
         }
 	}
 

@@ -288,6 +288,229 @@ namespace Stimulsoft.Report.Import
         }
         #endregion
 
+        #region Methods.MoveFootnotes
+        //the marks of the footnotes of a help source: the identifier of the topic, its title, keywords,
+        //browse sequence, other keywords, a macro, a build tag, a window and a comment
+        private const string HelpFootnoteMarks = "#$K+A!*>@";
+        //the node which stands before the footnotes of a page. It is not a keyword of RTF,
+        //so a document can not have it
+        internal const string FootnotesKey = "#footnotes";
+        private static bool IsKeyword(StiRtfTreeNode node, string key)
+        {
+            return node.NodeType == StiRtfNodeType.Keyword && node.NodeKey == key;
+        }
+
+        private static bool IsFootnote(StiRtfTreeNode group)
+        {
+            return group.NodeType == StiRtfNodeType.Group && group.ChildNodes.Count > 0 &&
+                IsKeyword(group.ChildNodes[0], "footnote");
+        }
+
+        private static bool HasFootnoteMark(StiRtfTreeNode group)
+        {
+            foreach (StiRtfTreeNode child in group.ChildNodes)
+            {
+                if (IsKeyword(child, "chftn")) return true;
+                if (child.NodeType == StiRtfNodeType.Group && HasFootnoteMark(child)) return true;
+            }
+            return false;
+        }
+
+        //The own mark of a footnote without a number: the first character of its text.
+        private static char GetFootnoteMark(StiRtfTreeNode group)
+        {
+            foreach (StiRtfTreeNode child in group.ChildNodes)
+            {
+                if (child.NodeType == StiRtfNodeType.Text)
+                {
+                    string text = child.NodeKey.Trim();
+                    if (text.Length == 0) continue;
+
+                    //the mark stands alone, a word which starts with the same character is not a mark
+                    bool isAlone = text.Length == 1 || char.IsWhiteSpace(text[1]);
+                    return isAlone ? text[0] : '\0';
+                }
+                if (child.NodeType == StiRtfNodeType.Group)
+                {
+                    char mark = GetFootnoteMark(child);
+                    if (mark != '\0' || HasText(child)) return mark;
+                }
+            }
+            return '\0';
+        }
+
+        private static bool HasText(StiRtfTreeNode group)
+        {
+            foreach (StiRtfTreeNode child in group.ChildNodes)
+            {
+                if (child.NodeType == StiRtfNodeType.Text && child.NodeKey.Trim().Length > 0) return true;
+                if (child.NodeType == StiRtfNodeType.Group && HasText(child)) return true;
+            }
+            return false;
+        }
+
+        //The sources of the help files of Windows keep the data of a topic in footnotes with their own
+        //marks: "#" is the identifier of the topic, "$" is its title, "K" - its keywords, and so on.
+        //They are not a text of the document. Such a source always has the identifiers of the topics.
+        private static bool IsHelpSource(StiRtfTreeNode main)
+        {
+            StiRtfTreeNode node = main.NextFlateToken;
+            while (node != null)
+            {
+                if (IsFootnote(node) && !HasFootnoteMark(node) && GetFootnoteMark(node) == '#') return true;
+                node = node.NextFlateToken;
+            }
+            return false;
+        }
+
+        private static bool IsHelpFootnote(StiRtfTreeNode footnote)
+        {
+            if (HasFootnoteMark(footnote)) return false;
+
+            char mark = char.ToUpperInvariant(GetFootnoteMark(footnote));
+            return mark != '\0' && HelpFootnoteMarks.IndexOf(mark) >= 0;
+        }
+
+        //Removes the footnote with the data of the help and its mark, which stands in the text before it.
+        private static void RemoveHelpFootnote(StiRtfTreeNode footnote)
+        {
+            char mark = GetFootnoteMark(footnote);
+            StiRtfTreeNode previous = footnote.PreviousToken;
+            if (previous != null && previous.NodeType == StiRtfNodeType.Text)
+            {
+                string text = previous.NodeKey.TrimEnd();
+                if (text.Length > 0 && text[text.Length - 1] == mark)
+                {
+                    previous.NodeKey = text.Substring(0, text.Length - 1);
+                }
+            }
+            footnote.RemoveThisToken();
+        }
+
+        //"chftn" stands for the number of the footnote: it becomes a text.
+        private static void SetFootnoteMark(StiRtfTreeNode node, int number)
+        {
+            node.NodeType = StiRtfNodeType.Text;
+            node.NodeKey = number.ToString();
+            node.HasParameter = false;
+        }
+
+        private static void SetFootnoteMarks(StiRtfTreeNode group, int number)
+        {
+            foreach (StiRtfTreeNode child in group.ChildNodes)
+            {
+                if (IsKeyword(child, "chftn")) SetFootnoteMark(child, number);
+                if (child.NodeType == StiRtfNodeType.Group) SetFootnoteMarks(child, number);
+            }
+        }
+
+        //Puts the footnotes before the node, or at the end of the document when there is no node.
+        //They stand in a group of their own: the format of the text around them is not changed.
+        private void InsertFootnotes(ArrayList footnotes, StiRtfTreeNode before)
+        {
+            StiRtfTreeNode parent = before != null ? before.ParentNode : rootNode.ChildNodes[0];
+            int position = before != null ? before.Index : parent.ChildNodes.Count;
+            bool isClosed = position > 0 && parent.ChildNodes[position - 1].NodeType == StiRtfNodeType.GroupEnd;
+            if (before == null && isClosed) position--;
+
+            StiRtfTreeNode holder = new StiRtfTreeNode(StiRtfNodeType.Group, "GROUP", false, 0);
+            //the last paragraph of the text is ended, the footnotes start with the default one
+            bool isEnded = position > 0 && IsKeyword(parent.ChildNodes[position - 1], "par");
+            if (!isEnded) holder.AppendChild(new StiRtfTreeNode(StiRtfNodeType.Keyword, "par", false, 0));
+            holder.AppendChild(new StiRtfTreeNode(StiRtfNodeType.Keyword, FootnotesKey, false, 0));
+            holder.AppendChild(new StiRtfTreeNode(StiRtfNodeType.Keyword, "pard", false, 0));
+            foreach (StiRtfTreeNode footnote in footnotes)
+            {
+                //without its keyword the group is a usual text
+                footnote.ChildNodes.RemoveRange(0, 1);
+                footnote.UpdateNodeIndex(false);
+                holder.AppendChild(footnote);
+                holder.AppendChild(new StiRtfTreeNode(StiRtfNodeType.Keyword, "par", false, 0));
+            }
+            holder.AppendChild(new StiRtfTreeNode(StiRtfNodeType.GroupEnd, "GROUPEND", false, 0));
+            holder.UpdateNodeIndex(false);
+
+            holder.ParentNode = parent;
+            parent.ChildNodes.Insert(position, holder);
+            parent.UpdateNodeIndex(false);
+        }
+
+        //The footnotes get their numbers and become the last paragraphs of their page: the text before
+        //the next break of a page or of a section, or the end of the document. "chftn" is the number
+        //of the footnote, in the text and in the footnote itself.
+        public void MoveFootnotes()
+        {
+            if (rootNode.ChildNodes.Count == 0) return;
+
+            StiRtfTreeNode main = rootNode.ChildNodes[0];
+            if (main.NodeType != StiRtfNodeType.Group) return;
+
+            bool isHelpSource = IsHelpSource(main);
+            ArrayList helpFootnotes = new ArrayList();
+            //the footnotes of every page, and the break which ends this page
+            ArrayList pages = new ArrayList();
+            ArrayList breaks = new ArrayList();
+            ArrayList footnotes = new ArrayList();
+            int number = 0;
+            bool hasMark = false;
+            StiRtfTreeNode node = main.NextFlateToken;
+            while (node != null)
+            {
+                if (isHelpSource && IsFootnote(node) && IsHelpFootnote(node))
+                {
+                    helpFootnotes.Add(node);
+                    node = node.NextToken;
+                    continue;
+                }
+                if (IsFootnote(node))
+                {
+                    //a footnote without its mark in the text takes the next number too
+                    if (!hasMark && HasFootnoteMark(node)) number++;
+                    hasMark = false;
+                    SetFootnoteMarks(node, number);
+                    footnotes.Add(node);
+                    node = node.NextToken;
+                    continue;
+                }
+                if (IsKeyword(node, "chftn"))
+                {
+                    number++;
+                    hasMark = true;
+                    SetFootnoteMark(node, number);
+                }
+                bool isBreak = IsKeyword(node, "page") || IsKeyword(node, "sect");
+                if (isBreak && footnotes.Count > 0)
+                {
+                    pages.Add(footnotes);
+                    breaks.Add(node);
+                    footnotes = new ArrayList();
+                }
+                node = node.NextFlateToken;
+            }
+            if (footnotes.Count > 0)
+            {
+                pages.Add(footnotes);
+                breaks.Add(null);
+            }
+
+            foreach (StiRtfTreeNode footnote in helpFootnotes)
+            {
+                RemoveHelpFootnote(footnote);
+            }
+            foreach (ArrayList page in pages)
+            {
+                foreach (StiRtfTreeNode footnote in page)
+                {
+                    footnote.RemoveThisToken();
+                }
+            }
+            for (int index = 0; index < pages.Count; index++)
+            {
+                InsertFootnotes((ArrayList)pages[index], (StiRtfTreeNode)breaks[index]);
+            }
+        }
+        #endregion
+
         #region Methods.GetBandsData
         //The starred group "nesttableprops" is the definition of a row of a nested table.
         internal static bool IsNestedRowDefinition(StiRtfTreeNode group)
@@ -503,7 +726,9 @@ namespace Stimulsoft.Report.Import
 						node = node.NextFlateToken;
 						bool isKeyword = lastNode.NodeType == StiRtfNodeType.Keyword;
 						if (isKeyword && (lastNode.NodeKey == "pard")) isPlainParagraph = true;
-						if (isKeyword && (lastNode.NodeKey == "par") && isPlainParagraph)
+						//a break of a page is not a part of a row: the row starts after it
+						bool isBreak = isKeyword && (lastNode.NodeKey == "page" || lastNode.NodeKey == "sect");
+						if (isBreak || (isKeyword && (lastNode.NodeKey == "par") && isPlainParagraph))
 						{
 							paragraphStart = node;
 							paragraphPrevious = lastNode;

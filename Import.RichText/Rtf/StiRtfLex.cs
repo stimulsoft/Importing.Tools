@@ -168,10 +168,12 @@ namespace Stimulsoft.Report.Import
             //the binary data is not a text: its braces and backslashes must not be read as tokens
             if (token.Key == "bin" && token.HasParameter)
             {
+                StringBuilder data = new StringBuilder();
                 for (int index = 0; index < token.Parameter && rtf.Peek() != Eof; index++)
                 {
-                    rtf.Read();
+                    data.Append((char)rtf.Read());
                 }
+                token.Data = data.ToString();
             }
         }
 

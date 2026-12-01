@@ -104,6 +104,9 @@ namespace Stimulsoft.Report.Import
 				param = value;
 			}
         }
+
+        //The binary data which follows the keyword "bin": a character is a byte.
+        public string Data { get; set; }
         #endregion
 
         public StiRtfToken()

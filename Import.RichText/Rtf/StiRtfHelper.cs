@@ -71,6 +71,10 @@ namespace Stimulsoft.Report.Import
 		private const double MinTabStop = 2;
 		//the tab stops of Word after the last own one: every half of an inch
 		private const double DefaultTabDistance = 50;
+		//the widths of a cell which differ less are the same width, in twips
+		private const int CellWidthTolerance = 60;
+		//the height of a line of the text in the sizes of its font
+		private const double LineHeightFactor = 1.15;
 		//a cell keeps at least this width for its text, a wider padding is dropped
 		private const double MinCellTextWidth = 5;
 		//the width which a word needs over its measured one to stay on one line
@@ -107,6 +111,12 @@ namespace Stimulsoft.Report.Import
         private bool pictureCopyIsExtra;
         //the text of the shape was read from "shpinst", so its copy in "shprslt" is not needed
         private bool shapeResultIsExtra;
+        //the pictures of the line of the text which is read: they stand on the band of this text
+        private ArrayList linePictures;
+        //a tab stands between the pictures which start the line and the text
+        private bool linePicturesTab;
+        //the next band of a text is the first band of the footnotes of its page
+        private bool footnotesStart;
         //the bands of the headers and of the footers by their pages
         private Hashtable pageHeaders = new Hashtable();
         private Hashtable pageFooters = new Hashtable();
@@ -217,6 +227,10 @@ namespace Stimulsoft.Report.Import
 			public byte[] Data;
 			public double Width;
 			public double Height;
+			//the picture starts the line of its text
+			public bool IsLeading;
+			//the length of the text of the band before the picture
+			public int TextLength;
 		}
 
 		private class StiRtfPageBand
@@ -558,6 +572,56 @@ namespace Stimulsoft.Report.Import
 			{
 				if (data.Name == null) data.Name = defaultFontName;
 			}
+		}
+
+		//Some writers (TextEdit of macOS) divide the row into equal cells with "cellx" and keep the widths
+		//of the cells in "clwWidth". Returns the limit of the width of a cell when the row is written so,
+		//and 0 for a row which takes its cells from "cellx". A row which is wider than its place makes
+		//its widest cells narrower: the narrow ones keep their words whole.
+		private static int GetCellWidthLimit(StiRtfTreeNode cellx, StiRtfTreeNode end, int firstWidth,
+			int placeWidth)
+		{
+			if (firstWidth <= 0) return 0;
+
+			int step = cellx.Parameter;
+			ArrayList widths = new ArrayList();
+			widths.Add(firstWidth);
+			bool isDifferent = Math.Abs(firstWidth - step) > CellWidthTolerance;
+			int width = 0;
+			bool inTwips = false;
+			StiRtfTreeNode node = cellx;
+			while (node != null && node != end)
+			{
+				node = node.NextFlateToken;
+				if (node == null || node.NodeType != StiRtfNodeType.Keyword) continue;
+				if (node.NodeKey == "cell" || node.NodeKey == "row" || node.NodeKey == "trowd") break;
+
+				if (node.NodeKey == "clwWidth") width = node.Parameter;
+				if (node.NodeKey == "clftsWidth") inTwips = node.Parameter == 3;
+				if (node.NodeKey != "cellx") continue;
+
+				int count = widths.Count + 1;
+				//a cell without its width, or the cells of "cellx" are not equal: "cellx" is the real one
+				if (!inTwips || width <= 0 || Math.Abs(node.Parameter - step * count) > count) return 0;
+
+				widths.Add(width);
+				if (Math.Abs(width - step) > CellWidthTolerance) isDifferent = true;
+				width = 0;
+				inTwips = false;
+			}
+			if (!isDifferent || step <= 0) return 0;
+
+			//the narrow cells take their widths, the others share the rest of the place
+			widths.Sort();
+			int rest = placeWidth;
+			for (int index = 0; index < widths.Count && placeWidth > 0; index++)
+			{
+				int share = rest / (widths.Count - index);
+				if ((int)widths[index] > share) return Math.Max(1, share);
+
+				rest -= (int)widths[index];
+			}
+			return int.MaxValue;
 		}
 
 		private static bool HasCellDefinitionAhead(StiRtfTreeNode node, StiRtfTreeNode end)
@@ -1086,13 +1150,56 @@ namespace Stimulsoft.Report.Import
 		private void AddTextBand(StiPage page, string pageBand, StringBuilder res, StiRtfState state,
 			ArrayList runs, ArrayList fontTable, ArrayList colorTable, StiRtfPageData pageData)
 		{
-			StiBand band = GetContentBand(page, pageBand);
-			//the content of a header or of a footer is stacked in its band
-			double bandTop = band is StiDataBand ? 0 : band.Height;
-
 			//the end of the last paragraph is not an empty line of the text
 			int length = res.Length;
 			if (length >= 2 && res[length - 2] == '\r' && res[length - 1] == '\n') res.Length = length - 2;
+
+			double pageWidth = Convert(pageData.SectWidth - pageData.SectMarginLeft - pageData.SectMarginRight);
+			//a hanging indent starts the first line on the left of the others: the text stands where it starts
+			double leftIndent = Math.Max(0, Convert(state.LeftIndent + Math.Min(state.FirstIndent, 0)));
+			double rightIndent = Math.Max(0, Convert(state.RightIndent));
+			if (pageWidth - leftIndent - rightIndent < MinTextWidth)
+			{
+				leftIndent = 0;
+				rightIndent = 0;
+			}
+
+			ArrayList leading = new ArrayList();
+			ArrayList trailing = new ArrayList();
+			ArrayList inner = new ArrayList();
+			SplitLinePictures(res, leading, trailing, inner);
+			bool picturesTab = linePicturesTab;
+			linePictures = null;
+			linePicturesTab = false;
+
+			//the pictures which leave no place for the text: the last ones stand under the text,
+			//the first ones - on their own bands before it
+			double place = pageWidth - leftIndent - rightIndent - MinTextWidth;
+			if (GetPicturesWidth(leading) + GetPicturesWidth(trailing) > place)
+			{
+				inner.AddRange(trailing);
+				trailing.Clear();
+			}
+			if (GetPicturesWidth(leading) > place)
+			{
+				foreach (StiRtfPicture picture in leading)
+				{
+					AddImageBand(page, pageBand, picture, pageData);
+				}
+				leading.Clear();
+			}
+			double leadingWidth = GetPicturesWidth(leading);
+			double trailingWidth = GetPicturesWidth(trailing);
+
+			StiBand band = GetContentBand(page, pageBand);
+			//the content of a header or of a footer is stacked in its band
+			double bandTop = band is StiDataBand ? 0 : band.Height;
+			//a line separates the footnotes from the text of the page
+			if (footnotesStart && band is StiDataBand)
+			{
+				band.Border = new StiBorder(StiBorderSides.Top, Color.Black, 1, StiPenStyle.Solid);
+			}
+			footnotesStart = false;
 
 			string plainText = res.ToString();
 			state = GetMainState(state, runs, plainText);
@@ -1104,24 +1211,38 @@ namespace Stimulsoft.Report.Import
 			text.AllowHtmlTags = html != null;
 			text.HorAlignment = state.Alignment;
 			res.Length = 0;
-			text.Width = Convert(pageData.SectWidth - pageData.SectMarginLeft - pageData.SectMarginRight);
 			text.Height = defaultTextBoxHeight;
-
-			//a hanging indent starts the first line on the left of the others: the text stands where it starts
-			double leftIndent = Math.Max(0, Convert(state.LeftIndent + Math.Min(state.FirstIndent, 0)));
-			double rightIndent = Math.Max(0, Convert(state.RightIndent));
-			if (text.Width - leftIndent - rightIndent < MinTextWidth)
-			{
-				leftIndent = 0;
-				rightIndent = 0;
-			}
 
 			//the indents and the space around the paragraph are the margins of the text: the component keeps
 			//its place and its width, so several of them can be put on one band
 			double spaceBefore = Math.Max(0, Convert(state.SpaceBefore));
 			double spaceAfter = Math.Max(0, Convert(state.SpaceAfter));
-			text.Margins = new StiMargins(leftIndent, rightIndent, spaceBefore, spaceAfter);
-			SetTabStops(text, state.TabStops, leftIndent);
+			//the text starts after the pictures of its line; a tab moves it to the indent of the paragraph
+			double textLeft = leftIndent + leadingWidth;
+			if (leadingWidth > 0 && picturesTab)
+			{
+				double indent = Convert(state.LeftIndent);
+				double nextTab = (Math.Floor(textLeft / DefaultTabDistance) + 1) * DefaultTabDistance;
+				textLeft = indent > textLeft ? indent : nextTab;
+			}
+			//the pictures and the text do not lie over each other: the left side of the text is the right side
+			//of the pictures which start the line, its right side is the left side of the ones which end it
+			double marginLeft = textLeft;
+			double marginRight = rightIndent;
+			double textRight = pageWidth;
+			if (leadingWidth > 0)
+			{
+				text.Left = leftIndent + leadingWidth;
+				marginLeft = textLeft - text.Left;
+			}
+			if (trailingWidth > 0)
+			{
+				textRight = pageWidth - rightIndent - trailingWidth;
+				marginRight = 0;
+			}
+			text.Width = textRight - text.Left;
+			text.Margins = new StiMargins(marginLeft, marginRight, spaceBefore, spaceAfter);
+			SetTabStops(text, state.TabStops, textLeft);
 
 			//"sl240" with "slmult1" is the single spacing
 			if (state.LineHeightIsMultiple && state.LineHeight > 0)
@@ -1150,7 +1271,130 @@ namespace Stimulsoft.Report.Import
 			text.CanBreak = true;
 			text.Top = bandTop;
 			band.Components.Add(text);
+
+			//a picture higher than the text makes the text higher, and the text stands at its bottom
+			double lineHeight = Convert(fontSize * 20 * LineHeightFactor);
+			double picturesTop = bandTop + spaceBefore;
+			double leadingHeight = AddLinePictures(band, leading, leftIndent, picturesTop, lineHeight, page);
+			double trailingHeight = AddLinePictures(band, trailing, textRight, picturesTop, lineHeight, page);
+			double picturesHeight = spaceBefore + Math.Max(leadingHeight, trailingHeight);
+			if (picturesHeight > text.Height && leading.Count + trailing.Count > 0)
+			{
+				text.Height = picturesHeight;
+				text.VertAlignment = StiVertAlignment.Bottom;
+			}
 			band.Height = bandTop + text.Height;
+
+			//the pictures from the middle of the text stand under it, and move down when the text grows
+			foreach (StiRtfPicture picture in inner)
+			{
+				StiImage image = CreateImage(picture, pageWidth - leftIndent, page);
+				image.Left = leftIndent;
+				image.Top = band.Height;
+				image.Parent = band;
+				band.Components.Add(image);
+				band.Height += image.Height;
+			}
+		}
+
+		//The text before the last line of the text gets its own band: the pictures of a line stay with this
+		//line only, and the lines before it keep the whole width.
+		private void AddTextBandBeforeLine(StiPage page, string pageBand, StringBuilder res, StiRtfState state,
+			ArrayList runs, ArrayList fontTable, ArrayList colorTable, StiRtfPageData pageData)
+		{
+			int lineStart = res.Length;
+			while (lineStart > 0 && res[lineStart - 1] != '\n')
+			{
+				lineStart--;
+			}
+			if (lineStart == 0) return;
+
+			string line = res.ToString(lineStart, res.Length - lineStart);
+			ArrayList lineRuns = new ArrayList();
+			foreach (StiRtfTextRun run in runs)
+			{
+				int runEnd = run.Start + run.Length;
+				if (runEnd <= lineStart) continue;
+
+				int runStart = Math.Max(run.Start, lineStart);
+				StiRtfTextRun lineRun = new StiRtfTextRun();
+				lineRun.State = run.State;
+				lineRun.Start = runStart - lineStart;
+				lineRun.Length = runEnd - runStart;
+				lineRuns.Add(lineRun);
+				run.Length = Math.Max(0, lineStart - run.Start);
+			}
+
+			res.Length = lineStart;
+			AddTextBand(page, pageBand, res, state, runs, fontTable, colorTable, pageData);
+			res.Append(line);
+			runs.AddRange(lineRuns);
+		}
+
+		//The pictures of the line by their places: at its start, at its end, and in the middle of the text.
+		private void SplitLinePictures(StringBuilder res, ArrayList leading, ArrayList trailing, ArrayList inner)
+		{
+			if (linePictures == null) return;
+
+			foreach (StiRtfPicture picture in linePictures)
+			{
+				if (picture.IsLeading)
+				{
+					leading.Add(picture);
+				}
+				else if (IsBlank(res, picture.TextLength))
+				{
+					trailing.Add(picture);
+				}
+				else
+				{
+					inner.Add(picture);
+				}
+			}
+		}
+
+		private static double GetPicturesWidth(ArrayList pictures)
+		{
+			double width = 0;
+			foreach (StiRtfPicture picture in pictures)
+			{
+				width += picture.Width;
+			}
+			return width;
+		}
+
+		//The pictures of a line without a text: every one gets its own band.
+		private void AddLinePictureBands(StiPage page, string pageBand, StiRtfPageData pageData)
+		{
+			if (linePictures != null)
+			{
+				foreach (StiRtfPicture picture in linePictures)
+				{
+					AddImageBand(page, pageBand, picture, pageData);
+				}
+			}
+			linePictures = null;
+			linePicturesTab = false;
+		}
+
+		//Puts the pictures on the band of their text one after another, in the middle of the first line
+		//of the text. Returns the height which they take from the top of the first of them.
+		private static double AddLinePictures(StiBand band, ArrayList pictures, double left, double top,
+			double lineHeight, StiPage page)
+		{
+			double height = 0;
+			foreach (StiRtfPicture picture in pictures)
+			{
+				StiImage image = CreateImage(picture, 0, page);
+				double offset = Math.Max(0, Math.Round((lineHeight - image.Height) / 2, 1));
+				image.Left = left;
+				image.Top = top + offset;
+				image.Parent = band;
+				band.Components.Add(image);
+				left += image.Width;
+				height = Math.Max(height, offset + image.Height);
+			}
+			return height;
 		}
 
 		private static byte[] HexToBytes(StringBuilder hex)
@@ -1295,6 +1539,17 @@ namespace Stimulsoft.Report.Import
 			}
 		}
 
+		//The file is read as a text where every character is a byte of the file.
+		private static byte[] BinaryToBytes(string binary)
+		{
+			byte[] data = new byte[binary.Length];
+			for (int index = 0; index < binary.Length; index++)
+			{
+				data[index] = (byte)binary[index];
+			}
+			return data;
+		}
+
 		//Reads the group "pict": the image and its size on the page. Returns null for a format without a reader.
 		private StiRtfPicture ReadPicture(StiRtfTreeNode group)
 		{
@@ -1306,6 +1561,7 @@ namespace Stimulsoft.Report.Import
 			int scaleX = 100;
 			int scaleY = 100;
 			StringBuilder hex = new StringBuilder();
+			string binary = null;
 
 			for (int index = 0; index < group.ChildNodes.Count; index++)
 			{
@@ -1340,9 +1596,10 @@ namespace Stimulsoft.Report.Import
 					case "picscaley":
 						if (node.Parameter > 0) scaleY = node.Parameter;
 						break;
-					//the binary data is not read by the lexer
+					//the image as it is, not as a hexadecimal text
 					case "bin":
-						return null;
+						binary = node.Data;
+						break;
 				}
 			}
 			if (format == null) return null;
@@ -1352,7 +1609,7 @@ namespace Stimulsoft.Report.Import
 			double twipsWidth = goalWidth > 0 ? goalWidth : (isMetafile ? width * 1440d / 2540 : width * 15d);
 			double twipsHeight = goalHeight > 0 ? goalHeight : (isMetafile ? height * 1440d / 2540 : height * 15d);
 
-			byte[] data = HexToBytes(hex);
+			byte[] data = string.IsNullOrEmpty(binary) ? HexToBytes(hex) : BinaryToBytes(binary);
 			string kind = GetImageKind(data, format);
 			if (kind == null) return null;
 
@@ -1692,6 +1949,31 @@ namespace Stimulsoft.Report.Import
 		}
 
 		//A paragraph ends with "par" or, in the files of TextEdit, with a backslash at the end of a line.
+		private static bool IsBlank(StringBuilder text)
+		{
+			return IsBlank(text, 0);
+		}
+
+		private static bool IsBlank(StringBuilder text, int start)
+		{
+			for (int index = start; index < text.Length; index++)
+			{
+				if (!char.IsWhiteSpace(text[index])) return false;
+			}
+			return true;
+		}
+
+		//A picture at this place of the text starts a line.
+		private static bool IsLineStart(StringBuilder text)
+		{
+			return IsBlank(text) || text[text.Length - 1] == '\n';
+		}
+
+		private static bool IsTab(StiRtfTreeNode node)
+		{
+			return node.NodeType == StiRtfNodeType.Keyword && node.NodeKey == "tab";
+		}
+
 		private static bool IsParagraphEnd(StiRtfTreeNode node)
 		{
 			if (node.NodeType == StiRtfNodeType.Keyword) return node.NodeKey == "par";
@@ -2319,6 +2601,7 @@ namespace Stimulsoft.Report.Import
                     return report;
                 }
 
+                tree.MoveFootnotes();
                 ArrayList bandsList = tree.GetBandsData();
 
                 #region Scan header
@@ -2334,6 +2617,9 @@ namespace Stimulsoft.Report.Import
                 skipFieldResult = false;
                 pictureCopyIsExtra = false;
                 shapeResultIsExtra = false;
+                linePictures = null;
+                linePicturesTab = false;
+                footnotesStart = false;
                 pageHeaders.Clear();
                 pageFooters.Clear();
                 StiRtfNodeCollection main = tree.rootNode.ChildNodes[0].ChildNodes;
@@ -2554,13 +2840,23 @@ namespace Stimulsoft.Report.Import
                                 StiRtfPicture picture = ReadPictureGroup(node, skipGroupCount, currentState);
                                 if (picture != null)
                                 {
-                                    //the picture stands in the text: the text before it gets its own band
-                                    if (res.Length > 0)
+                                    //the picture stays with the text of its line, the lines before it get a band
+                                    bool isLineStart = IsLineStart(res);
+                                    bool isNextPicture = linePictures != null && IsBlank(res);
+                                    if (isLineStart && res.Length > 0 && !isNextPicture)
                                     {
                                         AddTextBand(currentPage, data.pageBand, res, beginState, formats,
                                             fontTable, colorTable, pageData);
                                     }
-                                    AddImageBand(currentPage, data.pageBand, picture, pageData);
+                                    if (!isLineStart && linePictures == null)
+                                    {
+                                        AddTextBandBeforeLine(currentPage, data.pageBand, res, beginState, formats,
+                                            fontTable, colorTable, pageData);
+                                    }
+                                    picture.IsLeading = isLineStart;
+                                    picture.TextLength = res.Length;
+                                    if (linePictures == null) linePictures = new ArrayList();
+                                    linePictures.Add(picture);
                                 }
                                 if (needSkipGroup || (skipGroupCount > 0))
                                 {
@@ -2585,6 +2881,15 @@ namespace Stimulsoft.Report.Import
                                 {
                                     switch (node.NodeKey)
                                     {
+                                        //the footnotes of the page start a band of their own, with a line above it
+                                        case StiRtfTree.FootnotesKey:
+                                            if (res.Length > 0)
+                                            {
+                                                AddTextBand(currentPage, data.pageBand, res, beginState, formats,
+                                                    fontTable, colorTable, pageData);
+                                            }
+                                            footnotesStart = true;
+                                            break;
                                         case "sect":
                                             currentPage = new StiPage(report);
                                             report.Pages.Add(currentPage);
@@ -2687,14 +2992,45 @@ namespace Stimulsoft.Report.Import
                                         beginState = currentState;
                                     }
                                 }
-                                int textLength = res.Length;
-                                StiRtfState textState = currentState;
-                                ProcessTextToken(node, res, ref currentState, fontTable);
-                                AddTextRun(formats, textState, res, textLength);
+                                bool isPictureEnd = false;
+                                if (linePictures != null && IsParagraphEnd(node))
+                                {
+                                    //the line of the pictures is over: they take its text, or stand alone without it;
+                                    //its "par" is not an empty line of the next text
+                                    isPictureEnd = true;
+                                    if (IsBlank(res))
+                                    {
+                                        res.Length = 0;
+                                        AddLinePictureBands(currentPage, data.pageBand, pageData);
+                                    }
+                                    else
+                                    {
+                                        AddTextBand(currentPage, data.pageBand, res, beginState, formats,
+                                            fontTable, colorTable, pageData);
+                                    }
+                                }
+                                else if (linePictures != null && res.Length == 0 && IsTab(node))
+                                {
+                                    //the tab after the pictures is the place of the text, not a character of it
+                                    isPictureEnd = true;
+                                    linePicturesTab = true;
+                                }
+                                if (!isPictureEnd)
+                                {
+                                    int textLength = res.Length;
+                                    StiRtfState textState = currentState;
+                                    ProcessTextToken(node, res, ref currentState, fontTable);
+                                    AddTextRun(formats, textState, res, textLength);
+                                }
                             }
                             if (node == data.end) endLoop = true;
                             node = node.NextFlateToken;
                             if (node == null) endLoop = true;
+                        }
+                        if (linePictures != null && IsBlank(res))
+                        {
+                            res.Length = 0;
+                            AddLinePictureBands(currentPage, data.pageBand, pageData);
                         }
                         if (res.Length > 0)
                         {
@@ -2773,6 +3109,13 @@ namespace Stimulsoft.Report.Import
                             bool borderHidden = false;
                             double rowLeft = 0;
                             StiTextHorAlignment rowAlignment = StiTextHorAlignment.Left;
+                            //the own width of the cell ("clwWidth") and its unit, 3 is twips
+                            int cellWidth = 0;
+                            bool cellWidthInTwips = false;
+                            //above zero when the cells of the row take their own widths, which are not wider than it
+                            int cellWidthLimit = 0;
+                            //the right side of the last cell with its own width, in twips
+                            int cellRight = 0;
                             double lineHeight = defaultTextBoxHeight;
                             double cellGap = 0;
                             StiRtfPadding rowPadding = new StiRtfPadding();
@@ -2942,6 +3285,13 @@ namespace Stimulsoft.Report.Import
                                                 cellGap = Convert(node.Parameter);
                                                 break;
 
+                                            case "clwWidth":
+                                                cellWidth = node.Parameter;
+                                                break;
+                                            case "clftsWidth":
+                                                cellWidthInTwips = node.Parameter == 3;
+                                                break;
+
                                             //the padding of the cells: the value and its unit, 3 is twips. Word reads
                                             //the left padding of a cell as the top one and the top one as the left one
                                             case "trpaddl":
@@ -3086,7 +3436,24 @@ namespace Stimulsoft.Report.Import
 
                                             case "cellx":
                                                 double previousPosX = posX;
-                                                posX = Convert(node.Parameter);
+                                                if (cells.Count == 0)
+                                                {
+                                                    int place = pageData.SectWidth - pageData.SectMarginLeft -
+                                                        pageData.SectMarginRight;
+                                                    int firstWidth = cellWidthInTwips ? cellWidth : 0;
+                                                    cellWidthLimit = GetCellWidthLimit(node, data.end, firstWidth,
+                                                        place);
+                                                    cellRight = (int)Math.Round(posX / TwipsToHi);
+                                                }
+                                                int cellEnd = node.Parameter;
+                                                if (cellWidthLimit > 0)
+                                                {
+                                                    cellRight += Math.Min(cellWidth, cellWidthLimit);
+                                                    cellEnd = cellRight;
+                                                }
+                                                cellWidth = 0;
+                                                cellWidthInTwips = false;
+                                                posX = Convert(cellEnd);
                                                 currentCell.Content.Width = posX - previousPosX;
                                                 if (cells.Count == 0)
                                                 {
@@ -3112,7 +3479,7 @@ namespace Stimulsoft.Report.Import
                                                 cells.Add(currentCell);
                                                 currentCell = new StiRtfCell();
                                                 currentCell.Content.Left = posX;
-                                                currentCell.MergedX = node.Parameter;
+                                                currentCell.MergedX = cellEnd;
                                                 cellIndex++;
                                                 //the last "cellx" ends the definition of the row,
                                                 //the content of the first cell follows; it doesn't have
