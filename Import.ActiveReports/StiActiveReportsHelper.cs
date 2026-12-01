@@ -34,6 +34,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Linq;
 using System.Net.Mime;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -50,10 +51,34 @@ namespace Stimulsoft.Report.Import
 {
     public class StiActiveReportsHelper
     {
+        #region Consts
+        private const string DataSourceName = "ds";
+
+        // The name of the band of the details is known when all the sections are read.
+        private const string DataBandPlaceholder = "<%DataBand%>";
+
+        private const string XmlDatabaseName = "XmlConnection";
+
+        private const string NormalStyleName = "Normal";
+        #endregion
+
         #region Fields
         List<string> errorList = null;
-        ArrayList fields = new ArrayList();
-        Hashtable fieldsNames = new Hashtable();
+        private List<string> fields = new List<string>();
+        private Dictionary<string, string> fieldNames = new Dictionary<string, string>();
+        private HashSet<string> columnNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, string> calcFields = new Dictionary<string, string>();
+        private Dictionary<string, Type> columnTypes = new Dictionary<string, Type>();
+        private List<StiDataBand> dataBands = new List<StiDataBand>();
+        private List<StiText> summaryTexts = new List<StiText>();
+        private string dataFolder;
+        private List<string> xmlTablePath;
+        private Dictionary<string, StiDataSource> xmlSources = new Dictionary<string, StiDataSource>();
+        private Dictionary<string, Dictionary<string, string>> styleSheet =
+            new Dictionary<string, Dictionary<string, string>>();
+        private Dictionary<string, string> styleParents = new Dictionary<string, string>();
+        private static readonly Regex sqlParameterRegex =
+            new Regex(@"(?<quote>['""]?)<%(?<body>.*?)%>\k<quote>", RegexOptions.Compiled | RegexOptions.Singleline);
         #endregion
 
         #region Root node
@@ -61,8 +86,21 @@ namespace Stimulsoft.Report.Import
         {
             this.errorList = errorList;
             this.fields.Clear();
-            this.fieldsNames = new Hashtable();
+            this.fieldNames.Clear();
+            this.columnNames.Clear();
+            this.calcFields.Clear();
+            this.columnTypes.Clear();
+            this.dataBands.Clear();
+            this.summaryTexts.Clear();
+            this.xmlTablePath = null;
+            this.xmlSources.Clear();
+            this.styleSheet.Clear();
+            this.styleParents.Clear();
             report.ReportUnit = StiReportUnitType.HundredthsOfInch;
+
+            // The fields have no types in the layout and the expressions of the fields are written in the code
+            // of ActiveReports: the interpretation evaluates them with the values of the data as they are.
+            report.CalculationMode = StiCalculationMode.Interpretation;
             StiPage page = report.Pages[0];
 
             if (rootNode.Attributes["DocumentName"] != null)
@@ -78,7 +116,7 @@ namespace Stimulsoft.Report.Import
             //MasterReport="0"
 
             bool pageSettingsUsed = false;
-            bool dataSourceUsed = false;
+            StiDataSource dataSource = null;
 
             foreach (XmlNode node in rootNode.ChildNodes)
             {
@@ -90,7 +128,11 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "DataSources":
-                        dataSourceUsed = ProcessDataSources(node, report);
+                        dataSource = ProcessDataSources(node, report);
+                        break;
+
+                    case "CalculatedFields":
+                        ProcessCalculatedFields(node);
                         break;
 
                     case "ReportComponentTray":
@@ -138,22 +180,31 @@ namespace Stimulsoft.Report.Import
             #endregion
 
             #region Check DataSource
-            if (!dataSourceUsed)
+            // The data of a report without a data source is given by the code of the application.
+            if (dataSource == null && (fields.Count > 0 || calcFields.Count > 0))
             {
-                StiDataTableSource dataSource = new StiDataTableSource();
-                dataSource.Name = "ds";
-                dataSource.Alias = "ds";
-                dataSource.NameInSource = "";
-
-                foreach (string st in fields)
-                {
-                    if (st.Length > 0)
-                    {
-                        dataSource.Columns.Add(new StiDataColumn(st));
-                    }
-                }
-
+                dataSource = new StiDataTableSource(string.Empty, DataSourceName, DataSourceName);
                 report.Dictionary.DataSources.Add(dataSource);
+            }
+
+            if (dataSource != null)
+            {
+                AddColumns(dataSource, report);
+
+                foreach (var dataBand in dataBands)
+                {
+                    dataBand.DataSourceName = DataSourceName;
+                }
+            }
+
+            var dataBandName = dataBands.Count > 0 ? dataBands[0].Name : null;
+
+            foreach (var summaryText in summaryTexts)
+            {
+                summaryText.Text = dataBandName != null
+                    ? summaryText.Text.Value.Replace(DataBandPlaceholder, dataBandName)
+                    : summaryText.Text.Value.Replace(DataBandPlaceholder + ", ", string.Empty)
+                        .Replace(DataBandPlaceholder, string.Empty);
             }
             #endregion
 
@@ -189,6 +240,9 @@ namespace Stimulsoft.Report.Import
             if (sectionType == "GroupFooter") band = new StiGroupFooterBand();
             if (sectionType == "PageFooter") band = new StiPageFooterBand();
             if (sectionType == "ReportFooter") band = new StiReportSummaryBand();
+
+            if (band is StiDataBand)
+                dataBands.Add((StiDataBand)band);
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -281,6 +335,9 @@ namespace Stimulsoft.Report.Import
                     ThrowError(baseNode.Name, sectionType);
                     break;
             }
+
+            if (component is StiText || component is StiCheckBox)
+                ApplyStyle(baseNode, component);
 
             if (component != null)
             {
@@ -406,7 +463,21 @@ namespace Stimulsoft.Report.Import
                     return true;
 
                 case "ClassName":
-                    component.ComponentStyle = node.Value;
+                    // The class is applied with the style of the control, see ApplyStyle.
+                    return true;
+
+                case "PaddingLeft":
+                case "PaddingRight":
+                case "PaddingTop":
+                case "PaddingBottom":
+                    if (component is StiText)
+                        SetPadding((StiText)component, node.Name, ParseDouble(node.Value));
+                    return true;
+
+                case "Angle":
+                    // The angle is written in tenths of a degree.
+                    if (component is StiText)
+                        ((StiText)component).Angle = (float)(ParseDouble(node.Value) / 10);
                     return true;
 
                 case "Type":
@@ -447,12 +518,19 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "Style":
-                        StiStyle style = ParseStringToStyle(node.Value, component.TextOptions);
-                        style.SetStyleToComponent(component);
+                        // The style is applied with the class of the control, see ApplyStyle.
                         break;
 
                     case "OutputFormat":
                         component.TextFormat = new StiCustomFormatService(node.Value);
+                        break;
+
+                    case "SummaryType":
+                    case "SummaryFunc":
+                    case "SummaryRunning":
+                    case "SummaryGroup":
+                    case "SummaryDistinct":
+                    case "CountNullValues":
                         break;
 
                     //case "Type":
@@ -465,7 +543,91 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            ProcessSummary(baseNode, component, band, report);
+
             return component;
+        }
+
+        /// <summary>
+        /// A summary of a field: the function, its scope by the section (a footer sums its group, the report
+        /// or the page) and the running summary of a section above the footers.
+        /// </summary>
+        private void ProcessSummary(XmlNode baseNode, StiText component, StiBand band, StiReport report)
+        {
+            var summaryType = baseNode.Attributes["SummaryType"]?.Value;
+            if (string.IsNullOrEmpty(summaryType) || summaryType == "0")
+                return;
+
+            if (summaryType == "4")
+            {
+                component.Text = "{TotalPageCount}";
+                return;
+            }
+
+            var isDistinct = false;
+            var function = GetSummaryFunction(baseNode.Attributes["SummaryFunc"]?.Value, ref isDistinct);
+            var dataField = baseNode.Attributes["DataField"]?.Value;
+
+            var running = baseNode.Attributes["SummaryRunning"]?.Value;
+            var isFooter = band is StiGroupFooterBand || band is StiReportSummaryBand || band is StiPageFooterBand;
+            var isRunning = !isFooter && !string.IsNullOrEmpty(running) && running != "0";
+
+            if (isRunning)
+                function += "Running";
+
+            string argument = null;
+            if (!string.IsNullOrEmpty(dataField) && (function != "Count" || isDistinct))
+                argument = ConvertExpression(dataField, report);
+
+            if (isDistinct && function == "Count")
+                function = "CountDistinct";
+
+            if (argument == null && function != "Count")
+                return;
+
+            component.Text = argument == null
+                ? "{" + function + "(" + DataBandPlaceholder + ")}"
+                : "{" + function + "(" + DataBandPlaceholder + ", " + argument + ")}";
+
+            summaryTexts.Add(component);
+        }
+
+        /// <summary>
+        /// The function of a summary by its number in ActiveReports: Sum, Avg, Count, Min, Max, the variances
+        /// and the deviations, then the same functions over the distinct values.
+        /// </summary>
+        private string GetSummaryFunction(string summaryFunc, ref bool isDistinct)
+        {
+            int number;
+            if (!int.TryParse(summaryFunc, out number))
+                number = 0;
+
+            isDistinct = number >= 9;
+            if (isDistinct)
+                number -= 9;
+
+            switch (number)
+            {
+                case 0:
+                    return isDistinct ? "SumDistinct" : "Sum";
+
+                case 1:
+                    return "Avg";
+
+                case 2:
+                    return "Count";
+
+                case 3:
+                    return "Min";
+
+                case 4:
+                    return "Max";
+
+                default:
+                    ThrowError(null, null, $"The summary function {summaryFunc} (a variance or a deviation) " +
+                        "is not supported, the sum is used instead.");
+                    return "Sum";
+            }
         }
         #endregion
 
@@ -493,8 +655,7 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "Style":
-                        StiStyle style = ParseStringToStyle(node.Value, component.TextOptions);
-                        style.SetStyleToComponent(component);
+                        // The style is applied with the class of the control, see ApplyStyle.
                         break;
 
                     case "HyperLink":
@@ -673,8 +834,7 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "Style":
-                        StiStyle style = ParseStringToStyle(node.Value, new StiTextOptions());
-                        style.SetStyleToComponent(component);
+                        // The style is applied with the class of the control, see ApplyStyle.
                         break;
 
                     case "Value":
@@ -916,24 +1076,31 @@ namespace Stimulsoft.Report.Import
         #endregion
 
         #region DataSources
-        private bool ProcessDataSources(XmlNode baseNode, StiReport report)
+        private StiDataSource ProcessDataSources(XmlNode baseNode, StiReport report)
         {
-            bool dataSourceUsed = false;
+            StiDataSource dataSource = null;
             foreach (XmlNode node in baseNode.ChildNodes)
             {
                 switch (node.Name)
                 {
                     case "OleDbDataSource":
-                        ProcessOleDbDataSource(node, report);
-                        dataSourceUsed = true;
+                        dataSource = ProcessOleDbDataSource(node, report);
                         break;
+
                     case "SqlDbDataSource":
-                        ProcessSqlDbDataSource(node, report);
-                        dataSourceUsed = true;
+                        dataSource = ProcessSqlDbDataSource(node, report);
                         break;
+
+                    case "DbDataSource":
+                        dataSource = ProcessDbDataSource(node, report);
+                        break;
+
                     case "XmlDataSource":
-                        ProcessXmlDataSource(node, report);
-                        dataSourceUsed = true;
+                        dataSource = ProcessXmlDataSource(node, report);
+                        break;
+
+                    case "CsvDataSource":
+                        dataSource = ProcessCsvDataSource(node, report);
                         break;
 
                     default:
@@ -941,18 +1108,13 @@ namespace Stimulsoft.Report.Import
                         break;
                 }
             }
-            return dataSourceUsed;
+            return dataSource;
         }
 
-        private void ProcessOleDbDataSource(XmlNode baseNode, StiReport report)
+        private StiDataSource ProcessOleDbDataSource(XmlNode baseNode, StiReport report)
         {
-            StiOleDbDatabase dataBase = new StiOleDbDatabase();
-            dataBase.Name = "OleDbConnection";
-            dataBase.Alias = "OleDbConnection";
-            StiOleDbSource dataSource = new StiOleDbSource();
-            dataSource.Name = "ds";
-            dataSource.Alias = "ds";
-            dataSource.NameInSource = "OleDbConnection";
+            var dataBase = new StiOleDbDatabase("OleDbConnection", string.Empty);
+            var dataSource = new StiOleDbSource("OleDbConnection", DataSourceName, DataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -961,16 +1123,15 @@ namespace Stimulsoft.Report.Import
                     case "Connect":
                         dataBase.ConnectionString = node.Value;
                         break;
+
+                    case "ConnectE":
                     case "ConnectF":
-                        dataBase.ConnectionString = "";
-                        break;
-                    case "SQL":
-                        dataSource.SqlCommand = node.Value;
+                        WarnEncryptedConnection(baseNode, node);
                         break;
 
-                    //case "Type":
-                    //    //ignored or not implemented yet
-                    //    break;
+                    case "SQL":
+                        dataSource.SqlCommand = ConvertSqlParameters(node.Value, report);
+                        break;
 
                     default:
                         ThrowError(baseNode.Name, "#" + node.Name);
@@ -978,27 +1139,15 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            foreach (string st in fields)
-            {
-                if (st.Length > 0)
-                {
-                    dataSource.Columns.Add(new StiDataColumn(st));
-                }
-            }
-
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
+            return dataSource;
         }
 
-        private void ProcessSqlDbDataSource(XmlNode baseNode, StiReport report)
+        private StiDataSource ProcessSqlDbDataSource(XmlNode baseNode, StiReport report)
         {
-            StiSqlDatabase dataBase = new StiSqlDatabase();
-            dataBase.Name = "SqlDbConnection";
-            dataBase.Alias = "SqlDbConnection";
-            StiSqlSource dataSource = new StiSqlSource();
-            dataSource.Name = "ds";
-            dataSource.Alias = "ds";
-            dataSource.NameInSource = "SqlDbConnection";
+            var dataBase = new StiSqlDatabase("SqlDbConnection", string.Empty);
+            var dataSource = new StiSqlSource("SqlDbConnection", DataSourceName, DataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -1007,16 +1156,15 @@ namespace Stimulsoft.Report.Import
                     case "Connect":
                         dataBase.ConnectionString = node.Value;
                         break;
+
+                    case "ConnectE":
                     case "ConnectF":
-                        dataBase.ConnectionString = "";
-                        break;
-                    case "SQL":
-                        dataSource.SqlCommand = node.Value;
+                        WarnEncryptedConnection(baseNode, node);
                         break;
 
-                    //case "Type":
-                    //    //ignored or not implemented yet
-                    //    break;
+                    case "SQL":
+                        dataSource.SqlCommand = ConvertSqlParameters(node.Value, report);
+                        break;
 
                     default:
                         ThrowError(baseNode.Name, "#" + node.Name);
@@ -1024,38 +1172,39 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            foreach (string st in fields)
-            {
-                if (st.Length > 0)
-                {
-                    dataSource.Columns.Add(new StiDataColumn(st));
-                }
-            }
-
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
+            return dataSource;
         }
 
-        private void ProcessXmlDataSource(XmlNode baseNode, StiReport report)
+        /// <summary>
+        /// A data source of a managed provider of ADO.NET, its name is the name of the provider.
+        /// ActiveReports writes only the provider of SQLite so.
+        /// </summary>
+        private StiDataSource ProcessDbDataSource(XmlNode baseNode, StiReport report)
         {
-            StiXmlDatabase dataBase = new StiXmlDatabase();
-            dataBase.Name = "XmlConnection";
-            dataBase.Alias = "XmlConnection";
-            StiDataTableSource dataSource = new StiDataTableSource();
-            dataSource.Name = "ds";
-            dataSource.Alias = "ds";
-            dataSource.NameInSource = "XmlConnection";
+            var provider = baseNode.Attributes["Name"]?.Value ?? string.Empty;
+            var connectionString = string.Empty;
+            var sql = string.Empty;
 
             foreach (XmlNode node in baseNode.Attributes)
             {
                 switch (node.Name)
                 {
-                    case "FileURL":
-                        dataBase.PathData = node.Value;
+                    case "Name":
                         break;
 
-                    case "Pattern":
-                        //ignored or not implemented yet
+                    case "Connect":
+                        connectionString = node.Value;
+                        break;
+
+                    case "ConnectE":
+                    case "ConnectF":
+                        WarnEncryptedConnection(baseNode, node);
+                        break;
+
+                    case "SQL":
+                        sql = ConvertSqlParameters(node.Value, report);
                         break;
 
                     default:
@@ -1064,16 +1213,563 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
-            foreach (string st in fields)
+            if (!provider.Equals("SQLite", StringComparison.OrdinalIgnoreCase))
             {
-                if (st.Length > 0)
-                {
-                    dataSource.Columns.Add(new StiDataColumn(st));
-                }
+                ThrowError(null, null, $"The data provider '{provider}' is not supported, " +
+                    "the data source is imported without a connection.");
+
+                var tableSource = new StiDataTableSource(string.Empty, DataSourceName, DataSourceName);
+                report.Dictionary.DataSources.Add(tableSource);
+                return tableSource;
             }
+
+            var dataBase = new StiSQLiteDatabase("SQLiteConnection", connectionString);
+            var dataSource = new StiSQLiteSource("SQLiteConnection", DataSourceName, DataSourceName, sql);
 
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
+            return dataSource;
+        }
+
+        /// <summary>
+        /// An XML file and the XPath of its rows. The database of Stimulsoft makes a table of every path of
+        /// the elements: CUSTOMERS_CUSTOMER_ORDER, the columns are the attributes (@id) and the child elements,
+        /// a child table is joined to its parent by the column relationId.
+        /// </summary>
+        private StiDataSource ProcessXmlDataSource(XmlNode baseNode, StiReport report)
+        {
+            var path = baseNode.Attributes["FileURL"]?.Value ?? string.Empty;
+            var pattern = baseNode.Attributes["Pattern"]?.Value ?? string.Empty;
+
+            foreach (XmlNode node in baseNode.Attributes)
+            {
+                if (node.Name != "FileURL" && node.Name != "Pattern")
+                    ThrowError(baseNode.Name, "#" + node.Name);
+            }
+
+            var dataBase = new StiXmlDatabase(XmlDatabaseName, path);
+            dataBase.CastToColumnType = StiColumnTypeProcessing.CastToColumnType;
+
+            xmlTablePath = GetXmlTablePath(path, pattern);
+
+            var dataSource = new StiDataTableSource(XmlDatabaseName + "." + GetXmlTableName(xmlTablePath),
+                DataSourceName, DataSourceName);
+
+            xmlSources[GetXmlTableName(xmlTablePath)] = dataSource;
+
+            report.Dictionary.Databases.Add(dataBase);
+            report.Dictionary.DataSources.Add(dataSource);
+            return dataSource;
+        }
+
+        /// <summary>
+        /// A CSV file, the connection string lists the path, the separator and the columns with their types:
+        /// Path=Data\Orders.csv;Locale=en-US;ColumnsSeparator=,;HasHeaders=True;Columns=Name,Price(Float).
+        /// </summary>
+        private StiDataSource ProcessCsvDataSource(XmlNode baseNode, StiReport report)
+        {
+            var options = ParseCsvConnectionString(baseNode.Attributes["ConnectionString"]?.Value);
+
+            string path;
+            options.TryGetValue("Path", out path);
+            path = path ?? string.Empty;
+
+            string separator;
+            options.TryGetValue("ColumnsSeparator", out separator);
+            if (separator == "\\t")
+                separator = "\t";
+
+            string hasHeaders;
+            if (options.TryGetValue("HasHeaders", out hasHeaders) &&
+                hasHeaders.Equals("False", StringComparison.OrdinalIgnoreCase))
+            {
+                ThrowError(null, null, "A CSV file without the row of the headers is not supported: " +
+                    "the first row of the file is read as the names of the columns.");
+            }
+
+            string columns;
+            if (options.TryGetValue("Columns", out columns))
+                ParseCsvColumns(columns);
+
+            if (string.IsNullOrEmpty(separator))
+                separator = null;
+
+            var dataBase = new StiCsvDatabase("CsvConnection", path, 0, separator);
+            dataBase.CastToColumnType = StiColumnTypeProcessing.CastToColumnType;
+
+            var table = Path.GetFileNameWithoutExtension(path.Replace('\\', '/'));
+            var dataSource = new StiDataTableSource("CsvConnection." + table, DataSourceName, DataSourceName);
+
+            report.Dictionary.Databases.Add(dataBase);
+            report.Dictionary.DataSources.Add(dataSource);
+            return dataSource;
+        }
+
+        /// <summary>
+        /// Splits the connection string of a CSV file into its options. The separator of the columns can be
+        /// the semicolon, the separator of the options as well.
+        /// </summary>
+        private static Dictionary<string, string> ParseCsvConnectionString(string connectionString)
+        {
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(connectionString))
+                return options;
+
+            var parts = connectionString.Split(';');
+            for (var index = 0; index < parts.Length; index++)
+            {
+                var part = parts[index];
+                var pos = part.IndexOf('=');
+                if (pos < 0)
+                    continue;
+
+                var key = part.Substring(0, pos).Trim();
+                var value = part.Substring(pos + 1);
+
+                if (value.Length == 0 && key == "ColumnsSeparator" && index + 1 < parts.Length &&
+                    parts[index + 1].Length == 0)
+                {
+                    value = ";";
+                    index++;
+                }
+
+                options[key] = value;
+            }
+
+            return options;
+        }
+
+        /// <summary>
+        /// Reads the types of the columns of a CSV file: Name,Price(Float),Date(DateTime).
+        /// </summary>
+        private void ParseCsvColumns(string columns)
+        {
+            foreach (var column in columns.Split(','))
+            {
+                var name = column.Trim();
+                var type = typeof(string);
+                var pos = name.IndexOf('(');
+                if (pos > 0 && name.EndsWith(")"))
+                {
+                    type = GetCsvColumnType(name.Substring(pos + 1, name.Length - pos - 2));
+                    name = name.Substring(0, pos).Trim();
+                }
+
+                if (name.Length > 0)
+                    columnTypes[name] = type;
+            }
+        }
+
+        private static Type GetCsvColumnType(string typeName)
+        {
+            switch (typeName.Trim().ToLowerInvariant())
+            {
+                case "integer":
+                case "int":
+                case "int32":
+                    return typeof(int);
+
+                case "int64":
+                case "long":
+                    return typeof(long);
+
+                case "float":
+                case "double":
+                    return typeof(double);
+
+                case "decimal":
+                    return typeof(decimal);
+
+                case "datetime":
+                case "date":
+                    return typeof(DateTime);
+
+                case "boolean":
+                case "bool":
+                    return typeof(bool);
+
+                default:
+                    return typeof(string);
+            }
+        }
+
+        private void WarnEncryptedConnection(XmlNode baseNode, XmlNode node)
+        {
+            ThrowError(null, null, $"{baseNode.Name}: the connection string is encrypted ({node.Name}) " +
+                "and cannot be read, set the connection of the database by hand.");
+        }
+
+        /// <summary>
+        /// Adds the fields the report reads to the data source: a field of the data keeps its name in the
+        /// source, a calculated field becomes a calculated column.
+        /// </summary>
+        private void AddColumns(StiDataSource dataSource, StiReport report)
+        {
+            // The formulas are converted first: a formula can read a field that no control reads.
+            var calcColumns = new List<StiCalcDataColumn>();
+
+            foreach (var calcField in calcFields)
+            {
+                var name = GetFieldName(calcField.Key);
+                var value = ConvertFormula(calcField.Value, report);
+
+                calcColumns.Add(new StiCalcDataColumn(name, calcField.Key, typeof(object), value));
+            }
+
+            var xmlPathFields = new List<string>();
+
+            foreach (var field in fields.ToList())
+            {
+                if (calcFields.ContainsKey(field))
+                    continue;
+
+                if (xmlTablePath != null && xmlTablePath.Count > 0 && field.Contains("/"))
+                {
+                    xmlPathFields.Add(field);
+                    continue;
+                }
+
+                AddDataColumn(dataSource, field);
+            }
+
+            // The columns of the row are added first: a path joins the tables by the columns of the row.
+            foreach (var field in xmlPathFields)
+            {
+                var calcColumn = CreateXmlPathColumn(field, report);
+                if (calcColumn != null)
+                {
+                    calcColumns.Add(calcColumn);
+                }
+                else
+                {
+                    ThrowError(null, null, $"The XPath '{field}' of the field is not supported.");
+                    AddDataColumn(dataSource, field);
+                }
+            }
+
+            foreach (var calcColumn in calcColumns)
+            {
+                dataSource.Columns.Add(calcColumn);
+            }
+        }
+
+        private void AddDataColumn(StiDataSource dataSource, string field)
+        {
+            Type type;
+            if (!columnTypes.TryGetValue(field, out type))
+                type = typeof(object);
+
+            dataSource.Columns.Add(new StiDataColumn(field, fieldNames[field], field, type));
+        }
+        #endregion
+
+        #region XmlDataSource
+        /// <summary>
+        /// The path of the elements of the rows from the root of the file. A pattern that starts anywhere
+        /// (//ITEM) is looked up in the file; without the file its steps are taken as the path from the root.
+        /// </summary>
+        private List<string> GetXmlTablePath(string path, string pattern)
+        {
+            var steps = ParseXmlPattern(pattern);
+            if (steps.Count == 0)
+            {
+                ThrowError(null, null, $"The XPath '{pattern}' of the XML data source is not supported.");
+                return steps;
+            }
+
+            var isAnywhere = pattern.TrimStart('(').StartsWith("//");
+            var file = FindDataFile(path);
+
+            if (file != null)
+            {
+                var found = FindXmlElementPath(file, steps, isAnywhere);
+                if (found != null)
+                    return found;
+
+                ThrowError(null, null, $"No element of the XPath '{pattern}' is found in the file '{path}'.");
+            }
+            else if (isAnywhere)
+            {
+                ThrowError(null, null, $"The XML file '{path}' is not found: the table of the XPath '{pattern}' " +
+                    $"is taken as '{GetXmlTableName(steps)}', check it in the data source.");
+            }
+
+            return steps;
+        }
+
+        /// <summary>
+        /// The names of the elements of an XPath without the predicates: (//A/B)[1]/C gives A, B, C.
+        /// </summary>
+        private static List<string> ParseXmlPattern(string pattern)
+        {
+            var text = Regex.Replace(pattern ?? string.Empty, @"\[[^\]]*\]", string.Empty)
+                .Replace("(", string.Empty)
+                .Replace(")", string.Empty);
+
+            var steps = text.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(step => step.Trim())
+                .ToList();
+
+            var isSupported = steps.All(step =>
+                step != "*" && step != "." && step != ".." && !step.Contains(":") && !step.StartsWith("@"));
+
+            if (!isSupported)
+                return new List<string>();
+
+            return steps;
+        }
+
+        /// <summary>
+        /// Reads the structure of the file to the first element that matches the steps of the pattern.
+        /// </summary>
+        private static List<string> FindXmlElementPath(string file, List<string> steps, bool isAnywhere)
+        {
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Ignore,
+                XmlResolver = null,
+                IgnoreComments = true
+            };
+
+            var stack = new List<string>();
+
+            try
+            {
+                using (var reader = XmlReader.Create(file, settings))
+                {
+                    while (reader.Read())
+                    {
+                        if (reader.NodeType == XmlNodeType.EndElement)
+                        {
+                            stack.RemoveAt(stack.Count - 1);
+                            continue;
+                        }
+
+                        if (reader.NodeType != XmlNodeType.Element)
+                            continue;
+
+                        stack.Add(reader.LocalName);
+
+                        if (IsXmlPathMatch(stack, steps, isAnywhere))
+                            return stack.ToList();
+
+                        if (reader.IsEmptyElement)
+                            stack.RemoveAt(stack.Count - 1);
+                    }
+                }
+            }
+            catch (XmlException)
+            {
+            }
+            catch (IOException)
+            {
+            }
+
+            return null;
+        }
+
+        private static bool IsXmlPathMatch(List<string> stack, List<string> steps, bool isAnywhere)
+        {
+            if (stack.Count < steps.Count || !isAnywhere && stack.Count != steps.Count)
+                return false;
+
+            var offset = stack.Count - steps.Count;
+            for (var index = 0; index < steps.Count; index++)
+            {
+                if (stack[offset + index] != steps[index])
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static string GetXmlTableName(List<string> path)
+        {
+            return string.Join("_", path);
+        }
+
+        /// <summary>
+        /// Looks up a data file: the path itself, the path from the folder of the report, the name of the file
+        /// in the folder of the report. An address of the web is not read.
+        /// </summary>
+        private string FindDataFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Contains("://"))
+                return null;
+
+            var candidates = new List<string>();
+
+            try
+            {
+                if (Path.IsPathRooted(path))
+                    candidates.Add(path);
+
+                if (dataFolder != null)
+                {
+                    candidates.Add(Path.Combine(dataFolder, path));
+                    candidates.Add(Path.Combine(dataFolder, Path.GetFileName(path.Replace('\\', '/'))));
+                }
+            }
+            catch (ArgumentException)
+            {
+            }
+
+            return candidates.FirstOrDefault(File.Exists);
+        }
+
+        /// <summary>
+        /// A field of XML that is an XPath from the row: ../NUMBER reads the parent element, TOOL/NAME reads
+        /// a child element. The field becomes a calculated column that reads the related table.
+        /// </summary>
+        private StiCalcDataColumn CreateXmlPathColumn(string field, StiReport report)
+        {
+            var steps = field.Split('/');
+            var current = xmlTablePath.ToList();
+            var source = xmlSources[GetXmlTableName(current)];
+            var relations = new List<string>();
+
+            for (var index = 0; index < steps.Length - 1; index++)
+            {
+                var step = steps[index].Trim();
+
+                if (step == "." || step.Length == 0)
+                    continue;
+
+                if (step == "..")
+                {
+                    if (current.Count < 2)
+                        return null;
+
+                    var child = source;
+                    var childElement = current[current.Count - 1];
+                    current.RemoveAt(current.Count - 1);
+                    source = GetXmlSource(current, report);
+
+                    relations.Add(GetXmlRelation(report, source, child, GetXmlColumn(source, childElement),
+                        GetXmlColumn(child, "relationId")));
+                }
+                else
+                {
+                    if (step.StartsWith("@") || step.Contains(":") || step.Contains("["))
+                        return null;
+
+                    var parent = source;
+                    current.Add(step);
+                    source = GetXmlSource(current, report);
+
+                    // The child element is one for the row: its table is the parent of the row in the relation.
+                    relations.Add(GetXmlRelation(report, source, parent, GetXmlColumn(source, "relationId"),
+                        GetXmlColumn(parent, step)));
+                }
+            }
+
+            var column = GetXmlColumn(source, steps[steps.Length - 1].Trim());
+            relations.Insert(0, DataSourceName);
+            relations.Add(column);
+            var value = string.Join(".", relations);
+
+            return new StiCalcDataColumn(fieldNames[field], field, typeof(object), value);
+        }
+
+        private StiDataSource GetXmlSource(List<string> path, StiReport report)
+        {
+            var tableName = GetXmlTableName(path);
+
+            StiDataSource source;
+            if (xmlSources.TryGetValue(tableName, out source))
+                return source;
+
+            var name = CreateDataSourceName(path[path.Count - 1], report);
+            source = new StiDataTableSource(XmlDatabaseName + "." + tableName, name, name);
+
+            report.Dictionary.DataSources.Add(source);
+            xmlSources[tableName] = source;
+
+            return source;
+        }
+
+        /// <summary>
+        /// Returns the name of the column of the source that reads the column of the table, adds the column.
+        /// </summary>
+        private static string GetXmlColumn(StiDataSource source, string nameInSource)
+        {
+            foreach (StiDataColumn column in source.Columns)
+            {
+                if (column.NameInSource == nameInSource)
+                    return column.Name;
+            }
+
+            var baseName = StiNameValidator.CorrectName(nameInSource);
+            var name = baseName;
+            var index = 1;
+
+            while (source.Columns.Contains(name))
+            {
+                name = baseName + index++;
+            }
+
+            source.Columns.Add(new StiDataColumn(nameInSource, name, nameInSource, typeof(object)));
+            return name;
+        }
+
+        private static string GetXmlRelation(StiReport report, StiDataSource parent, StiDataSource child,
+            string parentColumn, string childColumn)
+        {
+            foreach (StiDataRelation relation in report.Dictionary.Relations)
+            {
+                if (relation.ParentSource == parent && relation.ChildSource == child)
+                    return relation.Name;
+            }
+
+            // The name differs from the names of the columns: a column of the row has the name of the element.
+            var baseName = StiNameValidator.CorrectName(parent.Name) + "Relation";
+            var name = baseName;
+            var index = 1;
+
+            while (report.Dictionary.Relations.Contains(name))
+            {
+                name = baseName + index++;
+            }
+
+            report.Dictionary.Relations.Add(new StiDataRelation(name, name, name, parent, child,
+                new[] { parentColumn }, new[] { childColumn }));
+
+            return name;
+        }
+
+        private static string CreateDataSourceName(string baseName, StiReport report)
+        {
+            baseName = StiNameValidator.CorrectName(baseName);
+            var name = baseName;
+            var index = 1;
+
+            while (report.Dictionary.DataSources.Contains(name) || name == DataSourceName)
+            {
+                name = baseName + index++;
+            }
+
+            return name;
+        }
+        #endregion
+
+        #region CalculatedFields
+        private void ProcessCalculatedFields(XmlNode baseNode)
+        {
+            foreach (XmlNode node in baseNode.ChildNodes)
+            {
+                if (node.NodeType != XmlNodeType.Element)
+                    continue;
+
+                var name = node.Attributes?["Name"]?.Value;
+                if (node.Name != "Field" || string.IsNullOrEmpty(name))
+                {
+                    ThrowError(baseNode.Name, node.Name);
+                    continue;
+                }
+
+                calcFields[name] = node.Attributes["Formula"]?.Value ?? string.Empty;
+                GetFieldName(name);
+            }
         }
         #endregion
 
@@ -1150,7 +1846,7 @@ namespace Stimulsoft.Report.Import
                 switch (node.Name)
                 {
                     case "Style":
-                        ProcessStyle(node, report);
+                        ProcessStyle(node);
                         break;
 
                     default:
@@ -1158,12 +1854,21 @@ namespace Stimulsoft.Report.Import
                         break;
                 }
             }
+
+            // A style of the report has all the properties of its parents, as the controls of the class get them.
+            foreach (var styleName in styleSheet.Keys)
+            {
+                var style = ParseStringToStyle(ToStyleString(GetStyleProperties(styleName)), new StiTextOptions());
+                style.Name = styleName;
+                report.Styles.Add(style);
+            }
         }
 
-        private void ProcessStyle(XmlNode baseNode, StiReport report)
+        private void ProcessStyle(XmlNode baseNode)
         {
-            StiStyle style = null;
             string styleName = null;
+            string value = null;
+            string parent = null;
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -1174,7 +1879,11 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "Value":
-                        style = ParseStringToStyle(node.Value, new StiTextOptions());
+                        value = node.Value;
+                        break;
+
+                    case "Parent":
+                        parent = node.Value;
                         break;
 
                     default:
@@ -1182,12 +1891,128 @@ namespace Stimulsoft.Report.Import
                         break;
                 }
             }
-            if (style == null) style = ParseStringToStyle(string.Empty, new StiTextOptions());
-            if (styleName != null)
+
+            if (styleName == null)
+                return;
+
+            styleSheet[styleName] = ParseStyleString(value);
+
+            if (!string.IsNullOrEmpty(parent))
+                styleParents[styleName] = parent;
+        }
+
+        /// <summary>
+        /// The properties of a style with the properties of its parents. Every style is based on the style
+        /// Normal, a style without the parent too.
+        /// </summary>
+        private Dictionary<string, string> GetStyleProperties(string styleName)
+        {
+            var chain = new List<string>();
+            var name = styleName;
+
+            while (name != null && styleSheet.ContainsKey(name) && !chain.Contains(name))
             {
-                style.Name = styleName;
-                report.Styles.Add(style);
+                chain.Insert(0, name);
+
+                string parent;
+                if (!styleParents.TryGetValue(name, out parent))
+                    parent = name == NormalStyleName ? null : NormalStyleName;
+
+                name = parent;
             }
+
+            var properties = new Dictionary<string, string>();
+
+            foreach (var item in chain)
+            {
+                foreach (var property in styleSheet[item])
+                {
+                    properties[property.Key] = property.Value;
+                }
+            }
+
+            return properties;
+        }
+
+        /// <summary>
+        /// Applies the style of a control: the class of the control (Normal when there is no class) with the
+        /// properties of the attribute Style over it. The control keeps the class as its style when it has
+        /// no own properties, otherwise the style of the report would override them while rendering.
+        /// </summary>
+        private void ApplyStyle(XmlNode baseNode, StiComponent component)
+        {
+            var className = baseNode.Attributes["ClassName"]?.Value;
+            var inline = baseNode.Attributes["Style"]?.Value;
+
+            var properties = GetStyleProperties(className ?? NormalStyleName);
+
+            foreach (var property in ParseStyleString(inline))
+            {
+                properties[property.Key] = property.Value;
+            }
+
+            var text = component as StiText;
+            var textOptions = text != null ? text.TextOptions : new StiTextOptions();
+            var style = ParseStringToStyle(ToStyleString(properties), textOptions);
+            style.SetStyleToComponent(component);
+
+            string shrinkToFit;
+            if (text != null && properties.TryGetValue("ddo-shrink-to-fit", out shrinkToFit) &&
+                shrinkToFit.Equals("true", StringComparison.OrdinalIgnoreCase))
+            {
+                text.ShrinkFontToFit = true;
+            }
+
+            if (className != null && string.IsNullOrWhiteSpace(inline) && styleSheet.ContainsKey(className))
+                component.ComponentStyle = className;
+        }
+
+        /// <summary>
+        /// Splits the properties of a style: font-size: 10pt; font-weight: bold.
+        /// </summary>
+        private static Dictionary<string, string> ParseStyleString(string styleString)
+        {
+            var properties = new Dictionary<string, string>();
+            if (string.IsNullOrEmpty(styleString))
+                return properties;
+
+            foreach (var part in styleString.Split(';'))
+            {
+                var pos = part.IndexOf(':');
+                if (pos <= 0)
+                    continue;
+
+                var name = part.Substring(0, pos).Trim();
+                var value = part.Substring(pos + 1).Trim();
+
+                // A broken value of the designer of ActiveReports, border-bottom-style: : : solid.
+                value = value.TrimStart(':', ' ');
+
+                if (name.Length > 0)
+                    properties[name] = value;
+            }
+
+            return properties;
+        }
+
+        private static string ToStyleString(Dictionary<string, string> properties)
+        {
+            return string.Join("; ", properties.Select(property => property.Key + ": " + property.Value));
+        }
+
+        /// <summary>
+        /// Sets a side of the padding of a text, the padding is written in pixels.
+        /// </summary>
+        private static void SetPadding(StiText text, string side, double pixels)
+        {
+            var value = Math.Round(pixels * 100 / 96, 2);
+            var margins = text.Margins;
+
+            text.Margins = new StiMargins(
+                side == "PaddingLeft" ? value : margins.Left,
+                side == "PaddingRight" ? value : margins.Right,
+                side == "PaddingTop" ? value : margins.Top,
+                side == "PaddingBottom" ? value : margins.Bottom);
         }
         #endregion
 
@@ -1218,22 +2043,33 @@ namespace Stimulsoft.Report.Import
         {
             string name = null;
             string defaultValue = null;
+            string prompt = null;
+            var promptUser = false;
+            Type type = null;
+
             foreach (XmlNode node in baseNode.Attributes)
             {
                 switch (node.Name)
                 {
-
                     case "Key":
                         name = node.Value;
                         break;
+
                     case "DefaultValue":
                         defaultValue = node.Value;
                         break;
 
+                    case "Prompt":
+                        prompt = node.Value;
+                        break;
 
-                    //case "":
-                    //    //ignored or not implemented yet
-                    //    break;
+                    case "PromptUser":
+                        promptUser = IsTrue(node.Value);
+                        break;
+
+                    case "DataType":
+                        type = GetParameterType(node.Value);
+                        break;
 
                     default:
                         ThrowError(baseNode.Name, node.Name);
@@ -1242,14 +2078,135 @@ namespace Stimulsoft.Report.Import
             }
 
             if (name != null)
+                SetParameter(report, name, type, defaultValue, prompt, promptUser);
+        }
+
+        /// <summary>
+        /// Replaces the parameters of a query, &lt;%Name|Prompt|DefaultValue|Type|PromptUser%&gt;, by the
+        /// variables of the report. A parameter of a subreport takes its value from the field of the main
+        /// report with its name: the variable keeps the query valid while it has no value.
+        /// </summary>
+        private string ConvertSqlParameters(string sql, StiReport report)
+        {
+            if (string.IsNullOrEmpty(sql) || !sql.Contains("<%"))
+                return sql;
+
+            return sqlParameterRegex.Replace(sql, match => ConvertSqlParameter(match, report));
+        }
+
+        private string ConvertSqlParameter(Match match, StiReport report)
+        {
+            var parts = match.Groups["body"].Value.Split('|');
+            var name = parts[0].Trim();
+            if (name.Length == 0)
+                return match.Value;
+
+            var prompt = parts.Length > 1 ? parts[1].Trim() : null;
+            var defaultValue = parts.Length > 2 ? parts[2].Trim() : string.Empty;
+            var type = parts.Length > 3 ? GetParameterType(parts[3].Trim()) : null;
+            var promptUser = parts.Length > 4 && IsTrue(parts[4].Trim());
+
+            var quote = match.Groups["quote"].Value;
+            int number;
+
+            // A parameter outside of the quotes is a number as a rule: zero keeps the query valid.
+            var isNumber = defaultValue.Length == 0 ||
+                int.TryParse(defaultValue, NumberStyles.Integer, CultureInfo.InvariantCulture, out number);
+
+            if (type == null && quote.Length == 0 && isNumber)
             {
-                if (!report.Dictionary.Variables.Contains(name))
-                {
-                    StiVariable var = new StiVariable("Parameters", name, typeof(string));
-                    report.Dictionary.Variables.Add(var);
-                }
-                report.Dictionary.Variables[name].Value = defaultValue;
+                type = typeof(int);
+                if (defaultValue.Length == 0)
+                    defaultValue = "0";
             }
+
+            if (string.IsNullOrEmpty(prompt))
+                prompt = null;
+
+            var variable = SetParameter(report, name, type, defaultValue, prompt, promptUser);
+
+            return quote + "{" + variable.Name + "}" + quote;
+        }
+
+        private StiVariable SetParameter(StiReport report, string name, Type type, string defaultValue, string prompt,
+            bool promptUser)
+        {
+            name = StiNameValidator.CorrectName(name);
+
+            var variable = report.Dictionary.Variables[name];
+            if (variable == null)
+            {
+                variable = new StiVariable("Parameters", name, type ?? typeof(string));
+                report.Dictionary.Variables.Add(variable);
+            }
+            else if (type != null)
+            {
+                variable.Type = type;
+            }
+
+            if (prompt != null)
+                variable.Alias = prompt;
+
+            if (promptUser)
+                variable.RequestFromUser = true;
+
+            if (defaultValue != null)
+                SetParameterValue(variable, defaultValue);
+
+            return variable;
+        }
+
+        private static void SetParameterValue(StiVariable variable, string value)
+        {
+            var culture = CultureInfo.InvariantCulture;
+            int intValue;
+            DateTime dateValue;
+
+            if (variable.Type == typeof(int) && int.TryParse(value, NumberStyles.Integer, culture, out intValue))
+                variable.ValueObject = intValue;
+
+            else if (variable.Type == typeof(DateTime) &&
+                DateTime.TryParse(value, culture, DateTimeStyles.None, out dateValue))
+                variable.ValueObject = dateValue;
+
+            else if (variable.Type == typeof(bool))
+                variable.ValueObject = IsTrue(value);
+
+            else
+                variable.Value = value;
+        }
+
+        /// <summary>
+        /// The type of a parameter: a number of the attribute DataType (0 is a text, 1 is a date, 2 is a boolean)
+        /// or a letter of a parameter of a query (S, D, B).
+        /// </summary>
+        private static Type GetParameterType(string value)
+        {
+            switch (value.ToUpperInvariant())
+            {
+                case "1":
+                case "D":
+                case "DATE":
+                    return typeof(DateTime);
+
+                case "2":
+                case "B":
+                case "BOOLEAN":
+                    return typeof(bool);
+
+                case "0":
+                case "S":
+                case "STRING":
+                    return typeof(string);
+
+                default:
+                    return null;
+            }
+        }
+
+        private static bool IsTrue(string value)
+        {
+            return value == "1" || value.Equals("True", StringComparison.OrdinalIgnoreCase);
         }
         #endregion
 
@@ -1282,6 +2239,18 @@ namespace Stimulsoft.Report.Import
                     return StiVertAlignment.Bottom;
             }
             return StiVertAlignment.Top;
+        }
+
+        /// <summary>
+        /// The weight of a font is bold when it is the word bold or bolder or a number from 600.
+        /// </summary>
+        private static bool IsBoldWeight(string value)
+        {
+            int weight;
+            if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out weight))
+                return weight >= 600;
+
+            return value.Contains("bold");
         }
 
         private StiStyle ParseStringToStyle(string styleString, StiTextOptions textOptions)
@@ -1325,7 +2294,9 @@ namespace Stimulsoft.Report.Import
                             if (attributeValue.Contains("italic")) style.Font = StiFontUtils.ChangeFontStyleItalic(style.Font, true);
                             break;
                         case "font-weight":
-                            if (attributeValue.Contains("bold")) style.Font = StiFontUtils.ChangeFontStyleBold(style.Font, true);
+                            if (IsBoldWeight(attributeValue))
+                                style.Font = StiFontUtils.ChangeFontStyleBold(style.Font, true);
+
                             break;
                         case "text-decoration":
                             if (attributeValue.Contains("underline")) style.Font = StiFontUtils.ChangeFontStyleUnderline(style.Font, true);
@@ -1349,6 +2320,29 @@ namespace Stimulsoft.Report.Import
                         case "ddo-font-vertical":
                         case "ddo-char-set":
                             //not implemented yet
+                            break;
+
+                        // The text of a control has no such properties or they do not change it.
+                        case "ddo-shrink-to-fit":
+                        case "ddo-wrap-mode":
+                        case "ddo-can-grow":
+                        case "ddo-can-shrink":
+                        case "text-justify":
+                        case "font-variant":
+                        case "font-stretch":
+                        case "font-size-adjust":
+                        case "background-repeat":
+                        case "background-attachment":
+                        case "background-image":
+                        case "background-x-position":
+                        case "background-y-position":
+                        case "opacity":
+                        case "word-spacing":
+                        case "letter-spacing":
+                        case "text-transform":
+                        case "text-indent":
+                        case "unicode-bidi":
+                        case "line-height":
                             break;
 
                         //case "":
@@ -1583,7 +2577,6 @@ namespace Stimulsoft.Report.Import
         #endregion
 
         #region Utils
-        private static string ApplicationDecimalSeparator = Thread.CurrentThread.CurrentCulture.NumberFormat.NumberDecimalSeparator;
 
         private double ToHi(string strValue)
         {
@@ -1609,13 +2602,14 @@ namespace Stimulsoft.Report.Import
                 ThrowError(null, null, "Expression in SizeType: " + strValue);
                 return 0;
             }
-            double size = Convert.ToDouble(stSize.Replace(",", ".").Replace(".", ApplicationDecimalSeparator)) * factor;
+            double size = ParseDouble(stSize) * factor;
             return Math.Round(size, 2);
         }
 
         private static double ParseDouble(string strValue)
         {
-            return Convert.ToDouble(strValue.Trim().Replace(",", ".").Replace(".", ApplicationDecimalSeparator));
+            // The layout writes the numbers with the point, the culture of the application does not matter.
+            return double.Parse(strValue.Trim().Replace(",", "."), NumberStyles.Float, CultureInfo.InvariantCulture);
         }
 
 
@@ -1692,21 +2686,223 @@ namespace Stimulsoft.Report.Import
                 }
                 return name;
             }
-            if (!fieldsNames.ContainsKey(baseExpression))
+
+            if (baseExpression.StartsWith("="))
+                return ConvertFormula(baseExpression, report);
+
+            return DataSourceName + "." + GetFieldName(baseExpression);
+        }
+
+        /// <summary>
+        /// Returns the name of the column of a field. The name of a field of ActiveReports can have any symbols:
+        /// Customers.CompanyName of a join, TOOL/NAME and @id of XML, a name with a dash or a space.
+        /// </summary>
+        private string GetFieldName(string field)
+        {
+            string name;
+            if (fieldNames.TryGetValue(field, out name))
+                return name;
+
+            var baseName = StiNameValidator.CorrectName(field);
+            name = baseName;
+
+            var index = 1;
+            while (columnNames.Contains(name))
             {
-                fields.Add(baseExpression);
-                fieldsNames[baseExpression] = null;
+                name = baseName + index++;
             }
-            return "ds." + baseExpression;
+
+            fields.Add(field);
+            fieldNames[field] = name;
+            columnNames.Add(name);
+
+            return name;
+        }
+
+        /// <summary>
+        /// Converts an expression of a field (=UnitPrice * Quantity) or a formula of a calculated field:
+        /// the names of the fields get the name of the data source, the rest of the code is kept as is.
+        /// </summary>
+        public string ConvertFormula(string formula, StiReport report)
+        {
+            var text = formula.Trim();
+            if (text.StartsWith("="))
+                text = text.Substring(1);
+
+            text = text.Trim().TrimEnd(';').Trim();
+
+            var sb = new StringBuilder();
+            var pos = 0;
+            var afterNew = false;
+
+            while (pos < text.Length)
+            {
+                var ch = text[pos];
+
+                if (ch == '"' || ch == '\'')
+                {
+                    pos = CopyLiteral(text, pos, sb);
+                    continue;
+                }
+
+                if (char.IsDigit(ch))
+                {
+                    while (pos < text.Length && (char.IsLetterOrDigit(text[pos]) || text[pos] == '.'))
+                    {
+                        sb.Append(text[pos++]);
+                    }
+                    continue;
+                }
+
+                if (!(char.IsLetter(ch) || ch == '_'))
+                {
+                    sb.Append(ch);
+                    pos++;
+                    continue;
+                }
+
+                var afterDot = PreviousChar(sb) == '.';
+                var segments = ReadIdentifierChain(text, ref pos);
+
+                var next = pos;
+                while (next < text.Length && char.IsWhiteSpace(text[next]))
+                {
+                    next++;
+                }
+
+                var isCall = next < text.Length && text[next] == '(';
+
+                if (afterDot || afterNew || IsCodeIdentifier(segments[0]))
+                    sb.Append(string.Join(".", segments));
+
+                else if (isCall && segments.Count == 1)
+                    sb.Append(segments[0]);
+
+                else if (isCall)
+                {
+                    var field = string.Join(".", segments.Take(segments.Count - 1));
+                    sb.Append(DataSourceName).Append('.').Append(GetFieldName(field));
+                    sb.Append('.').Append(segments[segments.Count - 1]);
+                }
+                else
+                {
+                    sb.Append(DataSourceName).Append('.').Append(GetFieldName(string.Join(".", segments)));
+                }
+
+                afterNew = segments.Count == 1 && segments[0] == "new";
+            }
+
+            return sb.ToString();
+        }
+
+        private static int CopyLiteral(string text, int pos, StringBuilder sb)
+        {
+            var quote = text[pos];
+            sb.Append(text[pos++]);
+
+            while (pos < text.Length)
+            {
+                var ch = text[pos++];
+                sb.Append(ch);
+
+                if (ch == '\\' && pos < text.Length)
+                    sb.Append(text[pos++]);
+
+                else if (ch == quote)
+                    break;
+            }
+
+            return pos;
+        }
+
+        private static char PreviousChar(StringBuilder sb)
+        {
+            for (var index = sb.Length - 1; index >= 0; index--)
+            {
+                if (!char.IsWhiteSpace(sb[index]))
+                    return sb[index];
+            }
+
+            return '\0';
+        }
+
+        private static List<string> ReadIdentifierChain(string text, ref int pos)
+        {
+            var segments = new List<string>();
+
+            while (true)
+            {
+                var start = pos;
+                while (pos < text.Length && (char.IsLetterOrDigit(text[pos]) || text[pos] == '_'))
+                {
+                    pos++;
+                }
+
+                segments.Add(text.Substring(start, pos - start));
+
+                var hasNext = pos + 1 < text.Length && text[pos] == '.' &&
+                    (char.IsLetter(text[pos + 1]) || text[pos + 1] == '_');
+
+                if (hasNext)
+                    pos++;
+
+                else
+                    break;
+            }
+
+            return segments;
+        }
+
+        /// <summary>
+        /// The keywords and the types of .NET an expression can use, they are not the fields of the data.
+        /// </summary>
+        private static bool IsCodeIdentifier(string name)
+        {
+            switch (name)
+            {
+                case "null":
+                case "true":
+                case "false":
+                case "new":
+                case "this":
+                case "typeof":
+                case "is":
+                case "as":
+                case "System":
+                case "Math":
+                case "Convert":
+                case "String":
+                case "string":
+                case "DateTime":
+                case "TimeSpan":
+                case "Int32":
+                case "Int64":
+                case "Double":
+                case "Decimal":
+                    return true;
+
+                default:
+                    return false;
+            }
         }
         #endregion
 
         #region Methods.Import
         public static StiImportResult Import(byte[] bytes)
         {
+            return Import(bytes, null);
+        }
+
+        /// <summary>
+        /// Imports a report of ActiveReports: a section report (RPX) or an RDLX report, XML or JSON.
+        /// </summary>
+        /// <param name="folder">The folder of the report file, the data files of the report are looked up
+        /// in it. May be null.</param>
+        public static StiImportResult Import(byte[] bytes, string folder)
+        {
             // An RDLX report, XML of ActiveReports.NET or JSON of ActiveReportsJS, has its own import.
             if (StiActiveReportsRdlxHelper.GetFormat(bytes) != StiActiveReportsFormat.Rpx)
-                return StiActiveReportsRdlxHelper.Import(bytes);
+                return StiActiveReportsRdlxHelper.Import(bytes, folder);
 
             var currentCulture = Thread.CurrentThread.CurrentCulture;
 
@@ -1716,6 +2912,7 @@ namespace Stimulsoft.Report.Import
 
                 var report = new StiReport();
                 var helper = new StiActiveReportsHelper();
+                helper.dataFolder = folder;
                 var errors = new List<string>();
                 var doc = new XmlDocument();
 

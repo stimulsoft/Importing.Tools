@@ -380,31 +380,16 @@ namespace Import.ActiveReports
                 log.OpenLog("Open ActiveReports template file ...");
                 Application.DoEvents();
                 var bytes = File.ReadAllBytes(tbRpxFile.Text);
-                var isRdlx = StiActiveReportsRdlxHelper.GetFormat(bytes) != StiActiveReportsFormat.Rpx;
-                XmlDocument doc = new XmlDocument();
-
-                if (!isRdlx)
-                    doc.Load(tbRpxFile.Text);
 
                 log.CurrentNode.Text += "OK";
                 log.CloseLog();
                 log.OpenLog("Converting ...");
                 Application.DoEvents();
 
-                var errorList = new List<string>();
-
-                if (isRdlx)
-                {
-                    // The data files of an RDLX report are looked up in the folder of the report.
-                    var result = StiActiveReportsRdlxHelper.Import(bytes, Path.GetDirectoryName(tbRpxFile.Text));
-                    report = result.Report;
-                    errorList = result.Errors;
-                }
-                else
-                {
-                    StiActiveReportsHelper helper = new StiActiveReportsHelper();
-                    helper.ProcessRootNode(doc.DocumentElement, report, errorList);
-                }
+                // The data files of the report are looked up in the folder of the report.
+                var result = StiActiveReportsHelper.Import(bytes, Path.GetDirectoryName(tbRpxFile.Text));
+                report = result.Report;
+                var errorList = result.Errors;
 
                 if (checkBoxSetLinked.Checked)
                 {
