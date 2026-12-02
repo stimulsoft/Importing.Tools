@@ -196,9 +196,6 @@ namespace Stimulsoft.Report.Import
         /// </summary>
         private void ProcessCrossSections(StiReport report, StiPage page)
         {
-            var groupHeaders = sectionBands.OfType<StiGroupHeaderBand>().ToList();
-            var groupFooters = sectionBands.OfType<StiGroupFooterBand>().ToList();
-
             foreach (var crossSection in crossSections)
             {
                 var component = crossSection.Item1;
@@ -207,10 +204,7 @@ namespace Stimulsoft.Report.Import
 
                 if (startBand is StiGroupHeaderBand)
                 {
-                    var index = groupHeaders.IndexOf((StiGroupHeaderBand)startBand);
-                    var footerIndex = groupFooters.Count - 1 - index;
-                    if (footerIndex >= 0 && footerIndex < groupFooters.Count)
-                        endBand = groupFooters[footerIndex];
+                    endBand = GetGroupFooter((StiGroupHeaderBand)startBand);
                 }
                 else if (startBand is StiPageHeaderBand)
                 {
@@ -251,6 +245,104 @@ namespace Stimulsoft.Report.Import
                 component.Page = page;
                 component.Report = report;
                 page.Components.Add(component);
+            }
+        }
+        #endregion
+
+        #region Sections
+        /// <summary>
+        /// The footer of a group: the footers follow the details in the reverse order of the headers.
+        /// </summary>
+        private StiGroupFooterBand GetGroupFooter(StiGroupHeaderBand header)
+        {
+            var groupHeaders = sectionBands.OfType<StiGroupHeaderBand>().ToList();
+            var groupFooters = sectionBands.OfType<StiGroupFooterBand>().ToList();
+            var index = groupFooters.Count - 1 - groupHeaders.IndexOf(header);
+
+            return index >= 0 && index < groupFooters.Count ? groupFooters[index] : null;
+        }
+
+        private StiGroupHeaderBand GetGroupHeader(StiGroupFooterBand footer)
+        {
+            var groupHeaders = sectionBands.OfType<StiGroupHeaderBand>().ToList();
+            var groupFooters = sectionBands.OfType<StiGroupFooterBand>().ToList();
+            var index = groupHeaders.Count - 1 - groupFooters.IndexOf(footer);
+
+            return index >= 0 && index < groupHeaders.Count ? groupHeaders[index] : null;
+        }
+
+        /// <summary>
+        /// The new page of a section: 1 is before it, 2 is after it, 3 is both. A new page after the footer of
+        /// a group is the new page before the next header of the group: the last group gets no empty page.
+        /// </summary>
+        private void ProcessSectionNewPages()
+        {
+            foreach (var item in sectionNewPages)
+            {
+                var band = item.Key as StiDynamicBand;
+                if (band == null)
+                    continue;
+
+                if (item.Value == 1 || item.Value == 3)
+                    band.NewPageBefore = true;
+
+                if (item.Value != 2 && item.Value != 3)
+                    continue;
+
+                var footer = band as StiGroupFooterBand;
+                var header = footer != null ? GetGroupHeader(footer) : null;
+
+                if (header != null)
+                {
+                    header.NewPageBefore = true;
+                    header.SkipFirst = true;
+                }
+                else
+                {
+                    band.NewPageAfter = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// The details that fill the page to its end with the empty rows: an empty band with the frame of
+        /// the details, the texts without the values.
+        /// </summary>
+        private void ProcessFillBands(StiReport report, StiPage page)
+        {
+            foreach (var dataBand in fillBands)
+            {
+                var emptyBand = new StiEmptyBand();
+                emptyBand.Name = StiNameCreation.CreateName(report, dataBand.Name + "Fill");
+                emptyBand.Height = dataBand.Height;
+                emptyBand.Brush = dataBand.Brush;
+                emptyBand.Page = page;
+                emptyBand.Parent = page;
+
+                foreach (StiComponent component in dataBand.Components)
+                {
+                    if (!(component is StiText || component is StiShape || component is StiHorizontalLinePrimitive))
+                        continue;
+
+                    var copy = (StiComponent)component.Clone();
+                    copy.Name = StiNameCreation.CreateName(report, component.Name + "Fill");
+                    copy.Parent = emptyBand;
+                    copy.Page = page;
+
+                    if (copy is StiText)
+                        ((StiText)copy).Text = string.Empty;
+
+                    emptyBand.Components.Add(copy);
+                }
+
+                page.Components.Insert(page.Components.IndexOf(dataBand) + 1, emptyBand);
+
+                // The empty rows fill the space between the details and the footer of their group.
+                var footer = sectionBands.Skip(sectionBands.IndexOf(dataBand) + 1).OfType<StiGroupFooterBand>()
+                    .FirstOrDefault();
+
+                if (footer != null)
+                    footer.PrintAtBottom = true;
             }
         }
         #endregion

@@ -31,7 +31,9 @@ using System;
 using System.IO;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Printing;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml;
@@ -75,6 +77,8 @@ namespace Stimulsoft.Report.Import
         private Dictionary<StiBand, List<double>> pageBreaks = new Dictionary<StiBand, List<double>>();
         private List<Tuple<StiCrossLinePrimitive, StiBand, double>> crossSections =
             new List<Tuple<StiCrossLinePrimitive, StiBand, double>>();
+        private Dictionary<StiBand, int> sectionNewPages = new Dictionary<StiBand, int>();
+        private List<StiDataBand> fillBands = new List<StiDataBand>();
         private static readonly Regex reportInfoRegex =
             new Regex(@"\{(?<name>\w+)(?::(?<format>[^}]*))?\}", RegexOptions.Compiled);
         private static readonly Regex sqlParameterRegex =
@@ -99,6 +103,8 @@ namespace Stimulsoft.Report.Import
             this.sectionBands.Clear();
             this.pageBreaks.Clear();
             this.crossSections.Clear();
+            this.sectionNewPages.Clear();
+            this.fillBands.Clear();
             report.ReportUnit = StiReportUnitType.HundredthsOfInch;
 
             // The fields have no types in the layout and the expressions of the fields are written in the code
@@ -115,10 +121,15 @@ namespace Stimulsoft.Report.Import
                 report.ReportDescription = "ActiveReports Version: " + rootNode.Attributes["Version"].Value;
             }
 
+            var culture = rootNode.Attributes["culture"]?.Value;
+            if (!string.IsNullOrEmpty(culture))
+                report.Culture = culture;
+
+            SetDefaultPageSettings(page);
+
             //ScriptLang="C#"
             //MasterReport="0"
 
-            bool pageSettingsUsed = false;
             StiDataSource dataSource = null;
 
             foreach (XmlNode node in rootNode.ChildNodes)
@@ -142,7 +153,7 @@ namespace Stimulsoft.Report.Import
                         ProcessReportComponentTray(node, report);
                         break;
                     case "PageSettings":
-                        pageSettingsUsed = ProcessPageSettings(node, report, page);
+                        ProcessPageSettings(node, page);
                         break;
                     case "Parameters":
                         ProcessParameters(node, report);
@@ -168,13 +179,14 @@ namespace Stimulsoft.Report.Import
 
             #region Check PageSetting
             double printWidth = ToHi(rootNode.Attributes["PrintWidth"].Value);
-            if (!pageSettingsUsed)
+
+            // The columns of the details share the width of the report.
+            foreach (var dataBand in dataBands.Where(band => band.Columns > 1 && band.ColumnWidth == 0))
             {
-                double marginLR = (page.PageWidth - printWidth) / 2;
-                if (marginLR < 0) marginLR = 0;
-                page.Margins.Left = marginLR;
-                page.Margins.Right = marginLR;
+                var width = (printWidth - dataBand.ColumnGaps * (dataBand.Columns - 1)) / dataBand.Columns;
+                dataBand.ColumnWidth = Math.Round(width, 2);
             }
+
             if (page.Margins.Left + page.Margins.Right + printWidth > page.PageWidth * 1.1)
             {
                 page.PaperSize = System.Drawing.Printing.PaperKind.Custom;
@@ -184,6 +196,8 @@ namespace Stimulsoft.Report.Import
 
             ProcessPageBreaks(report, page);
             ProcessCrossSections(report, page);
+            ProcessSectionNewPages();
+            ProcessFillBands(report, page);
 
             #region Check DataSource
             // The data of a report without a data source is given by the code of the application.
@@ -273,7 +287,65 @@ namespace Stimulsoft.Report.Import
                         band.Height = ToHi(node.Value);
                         break;
                     case "BackColor":
-                        band.Brush = new StiSolidBrush(ParseColor(node));
+                        // The background is drawn only when it is not transparent.
+                        if (baseNode.Attributes["BackStyle"]?.Value == "1")
+                            band.Brush = new StiSolidBrush(ParseColor(node));
+                        break;
+
+                    case "BackStyle":
+                        break;
+
+                    case "Visible":
+                        if (node.Value == "0")
+                            band.Enabled = false;
+                        break;
+
+                    case "NewPage":
+                        int newPage;
+                        if (int.TryParse(node.Value, out newPage) && newPage > 0)
+                            sectionNewPages[band] = newPage;
+                        break;
+
+                    case "RepeatStyle":
+                        // The header is repeated on every page, on every column or both.
+                        if (band is StiGroupHeaderBand && node.Value != "0")
+                            ((StiGroupHeaderBand)band).PrintOnAllPages = true;
+                        break;
+
+                    case "GroupKeepTogether":
+                        if (band is StiGroupHeaderBand && node.Value == "1")
+                            ((StiGroupHeaderBand)band).KeepGroupHeaderTogether = true;
+
+                        else if (band is StiGroupHeaderBand && node.Value == "2")
+                            ((StiGroupHeaderBand)band).KeepGroupTogether = true;
+                        break;
+
+                    case "ColumnCount":
+                        if (band is StiDataBand)
+                            ((StiDataBand)band).Columns = int.Parse(node.Value, CultureInfo.InvariantCulture);
+                        break;
+
+                    case "ColumnDirection":
+                        if (band is StiDataBand)
+                        {
+                            ((StiDataBand)band).ColumnDirection = node.Value == "1"
+                                ? StiColumnDirection.AcrossThenDown
+                                : StiColumnDirection.DownThenAcross;
+                        }
+                        break;
+
+                    case "ColumnSpacing":
+                        if (band is StiDataBand)
+                            ((StiDataBand)band).ColumnGaps = ToHi(node.Value);
+                        break;
+
+                    case "RepeatToFill":
+                        if (band is StiDataBand && node.Value == "1")
+                            fillBands.Add((StiDataBand)band);
+                        break;
+
+                    // The headers and the footers of the groups are laid out in the columns of the details.
+                    case "ColumnLayout":
                         break;
 
                     case "CanGrow":
@@ -342,39 +414,81 @@ namespace Stimulsoft.Report.Import
         #endregion
 
         #region PageSettings
-        private bool ProcessPageSettings(XmlNode baseNode, StiReport report, StiPage page)
+        /// <summary>
+        /// The page of ActiveReports when the layout has no settings: Letter, the margins of one inch.
+        /// </summary>
+        private static void SetDefaultPageSettings(StiPage page)
         {
-            if (baseNode.Attributes["Orientation"] != null)
+            page.PaperSize = PaperKind.Letter;
+            page.PageWidth = 850;
+            page.PageHeight = 1100;
+            page.Margins = new StiMargins(100, 100, 100, 100);
+        }
+
+        /// <summary>
+        /// The paper and the margins, all in twips. The size of the paper is written for the portrait
+        /// orientation, the margins are the margins of the page as it is printed.
+        /// </summary>
+        private void ProcessPageSettings(XmlNode baseNode, StiPage page)
+        {
+            if (baseNode.Attributes["Orientation"]?.Value == "2")
+                page.Orientation = StiPageOrientation.Landscape;
+
+            var paperSize = baseNode.Attributes["PaperSize"]?.Value;
+            var paperWidth = baseNode.Attributes["PaperWidth"]?.Value;
+            var paperHeight = baseNode.Attributes["PaperHeight"]?.Value;
+
+            int paperKind;
+            if (int.TryParse(paperSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out paperKind))
+                page.PaperSize = (PaperKind)paperKind;
+
+            if (!string.IsNullOrEmpty(paperWidth) && !string.IsNullOrEmpty(paperHeight))
             {
-                if (baseNode.Attributes["Orientation"].Value == "2") page.Orientation = StiPageOrientation.Landscape;
+                var width = ToHi(paperWidth);
+                var height = ToHi(paperHeight);
+                var isLandscape = page.Orientation == StiPageOrientation.Landscape;
+
+                page.PageWidth = isLandscape ? height : width;
+                page.PageHeight = isLandscape ? width : height;
             }
 
-            bool pageSettingsUsed = false;
+            var margins = page.Margins;
+            var left = margins.Left;
+            var right = margins.Right;
+            var top = margins.Top;
+            var bottom = margins.Bottom;
+            double gutter = 0;
+
             foreach (XmlNode node in baseNode.Attributes)
             {
                 switch (node.Name)
                 {
-
                     case "LeftMargin":
-                        page.Margins.Left = ToHi(node.Value);
-                        pageSettingsUsed = true;
-                        break;
-                    case "RightMargin":
-                        page.Margins.Right = ToHi(node.Value);
-                        pageSettingsUsed = true;
-                        break;
-                    case "TopMargin":
-                        page.Margins.Top = ToHi(node.Value);
-                        pageSettingsUsed = true;
-                        break;
-                    case "BottomMargin":
-                        page.Margins.Bottom = ToHi(node.Value);
-                        pageSettingsUsed = true;
+                        left = ToHi(node.Value);
                         break;
 
+                    case "RightMargin":
+                        right = ToHi(node.Value);
+                        break;
+
+                    case "TopMargin":
+                        top = ToHi(node.Value);
+                        break;
+
+                    case "BottomMargin":
+                        bottom = ToHi(node.Value);
+                        break;
+
+                    // The space for the binding is added to the left margin.
+                    case "GutterMargin":
+                        gutter = ToHi(node.Value);
+                        break;
 
                     case "Orientation":
-                        //ignored
+                    case "PaperSize":
+                    case "PaperWidth":
+                    case "PaperHeight":
+                    case "PaperName":
                         break;
 
                     default:
@@ -382,7 +496,8 @@ namespace Stimulsoft.Report.Import
                         break;
                 }
             }
-            return pageSettingsUsed;
+
+            page.Margins = new StiMargins(left + gutter, right, top, bottom);
         }
         #endregion
 
