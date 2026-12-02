@@ -55,7 +55,7 @@ namespace Stimulsoft.Report.Import
             if (baseExpression.StartsWith("="))
                 return ConvertFormula(baseExpression, report);
 
-            return DataSourceName + "." + GetFieldName(baseExpression);
+            return dataSourceName + "." + GetFieldName(baseExpression);
         }
 
         /// <summary>
@@ -146,12 +146,12 @@ namespace Stimulsoft.Report.Import
                 else if (isCall)
                 {
                     var field = string.Join(".", segments.Take(segments.Count - 1));
-                    sb.Append(DataSourceName).Append('.').Append(GetFieldName(field));
+                    sb.Append(dataSourceName).Append('.').Append(GetFieldName(field));
                     sb.Append('.').Append(segments[segments.Count - 1]);
                 }
                 else
                 {
-                    sb.Append(DataSourceName).Append('.').Append(GetFieldName(string.Join(".", segments)));
+                    sb.Append(dataSourceName).Append('.').Append(GetFieldName(string.Join(".", segments)));
                 }
 
                 afterNew = segments.Count == 1 && segments[0] == "new";

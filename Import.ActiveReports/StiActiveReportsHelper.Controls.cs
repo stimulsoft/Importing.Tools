@@ -109,6 +109,10 @@ namespace Stimulsoft.Report.Import
             if (component is StiText || component is StiCheckBox)
                 ApplyStyle(baseNode, component);
 
+            // The script finds the controls by their names in the layout, a subreport can rename them.
+            if (component != null && !string.IsNullOrEmpty(component.Name))
+                controlsByName[component.Name] = component;
+
             if (component != null)
             {
                 //comp.Name = CheckComponentsNames(obj.Name);
@@ -248,6 +252,21 @@ namespace Stimulsoft.Report.Import
                     // The angle is written in tenths of a degree.
                     if (component is StiText)
                         ((StiText)component).Angle = (float)(ParseDouble(node.Value) / 10);
+                    return true;
+
+                // The text is condensed to fit the control, down to the rate in percents.
+                case "MinCondenseRate":
+                    if (component is StiText && ParseDouble(node.Value) < 100)
+                        ((StiText)component).ShrinkFontToFit = true;
+                    return true;
+
+                case "HyperLink":
+                    if (node.Value.Length > 0)
+                        component.Hyperlink.Value = node.Value;
+                    return true;
+
+                // A flag of the designer of ActiveReports 2, it does not change the control.
+                case "MOD":
                     return true;
 
                 case "Type":
@@ -494,6 +513,11 @@ namespace Stimulsoft.Report.Import
                         lineWeight = (float)ParseDouble(node.Value);
                         break;
 
+                    // A line anchored to the bottom of the section: the engine moves the components below
+                    // a growing text down, the line at the bottom goes with them.
+                    case "ANCHORB":
+                        break;
+
                     case "Visible":
                         if (node.Value == "0") enabled = false;
                         break;
@@ -564,6 +588,7 @@ namespace Stimulsoft.Report.Import
             StiSubReport component = new StiSubReport();
             component.CanGrow = true;
             component.CanShrink = true;
+            subReports.Add(Tuple.Create(component, baseNode));
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -576,8 +601,9 @@ namespace Stimulsoft.Report.Import
                         if (node.Value == "0") component.CanShrink = false;
                         break;
 
+                    // The report of the subreport is imported with the layout, see ProcessSubReports.
                     case "ReportName":
-                        component.SubReportPage = report.Pages[node.Value];
+                    case "DataField":
                         break;
 
                     //case "Type":
@@ -663,7 +689,12 @@ namespace Stimulsoft.Report.Import
                         break;
 
                     case "BackColor":
-                        component.BackColor = ParseColor(node);
+                        // The background is drawn only when it is not transparent.
+                        if (baseNode.Attributes["BackStyle"]?.Value == "1")
+                            component.BackColor = ParseColor(node);
+                        break;
+
+                    case "BackStyle":
                         break;
 
                     //case "Type":

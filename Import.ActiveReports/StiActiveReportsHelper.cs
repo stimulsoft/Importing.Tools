@@ -48,12 +48,8 @@ namespace Stimulsoft.Report.Import
     public partial class StiActiveReportsHelper
     {
         #region Consts
-        private const string DataSourceName = "ds";
-
         // The name of the band of the details is known when all the sections are read.
         private const string DataBandPlaceholder = "<%DataBand%>";
-
-        private const string XmlDatabaseName = "XmlConnection";
 
         private const string NormalStyleName = "Normal";
         #endregion
@@ -67,6 +63,21 @@ namespace Stimulsoft.Report.Import
         private Dictionary<string, Type> columnTypes = new Dictionary<string, Type>();
         private List<StiDataBand> dataBands = new List<StiDataBand>();
         private List<StiText> summaryTexts = new List<StiText>();
+        // A subreport has its own data source and its own databases, see StiActiveReportsHelper.SubReport.
+        private string dataSourceName = "ds";
+        private string xmlDatabaseName = "XmlConnection";
+        private string layoutName = "the report";
+        private string scriptLanguage;
+        private StiDataSource layoutDataSource;
+        private int subReportDepth;
+        private HashSet<string> subReportFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> existingNames;
+        private string namePrefix;
+        private List<Tuple<StiSubReport, XmlNode>> subReports = new List<Tuple<StiSubReport, XmlNode>>();
+        private Dictionary<string, StiComponent> controlsByName =
+            new Dictionary<string, StiComponent>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, string> sqlParameters = new Dictionary<string, string>();
+        private HashSet<string> createdVariables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private string dataFolder;
         private List<string> xmlTablePath;
         private Dictionary<string, StiDataSource> xmlSources = new Dictionary<string, StiDataSource>();
@@ -149,6 +160,10 @@ namespace Stimulsoft.Report.Import
             this.sectionNewPages.Clear();
             this.fillBands.Clear();
             this.scriptText = null;
+            this.subReports.Clear();
+            this.controlsByName.Clear();
+            this.sqlParameters.Clear();
+            this.createdVariables.Clear();
             report.ReportUnit = StiReportUnitType.HundredthsOfInch;
 
             // The fields have no types in the layout and the expressions of the fields are written in the code
@@ -170,10 +185,16 @@ namespace Stimulsoft.Report.Import
                 report.Culture = culture;
 
             SetDefaultPageSettings(page);
+            ProcessLayout(rootNode, report, page, isSubReport: false);
+        }
 
-            //ScriptLang="C#"
-            //MasterReport="0"
-
+        /// <summary>
+        /// Imports the sections, the data and the script of a layout to a page: the main report to the first
+        /// page, a subreport to its own page.
+        /// </summary>
+        private void ProcessLayout(XmlNode rootNode, StiReport report, StiPage page, bool isSubReport)
+        {
+            scriptLanguage = rootNode.Attributes["ScriptLang"]?.Value ?? "C#";
             StiDataSource dataSource = null;
 
             foreach (XmlNode node in rootNode.ChildNodes)
@@ -196,8 +217,10 @@ namespace Stimulsoft.Report.Import
                     case "ReportComponentTray":
                         ProcessReportComponentTray(node, report);
                         break;
+                    // The page of a subreport is the place of the subreport in its report.
                     case "PageSettings":
-                        ProcessPageSettings(node, page);
+                        if (!isSubReport)
+                            ProcessPageSettings(node, page);
                         break;
                     case "Parameters":
                         ProcessParameters(node, report);
@@ -209,6 +232,12 @@ namespace Stimulsoft.Report.Import
 
                     case "Script":
                         scriptText = node.InnerText;
+                        break;
+
+                    // The designer writes an empty watermark when the report has none.
+                    case "Watermark":
+                        if (node.HasChildNodes || node.Attributes?.Count > 0)
+                            ThrowError(rootNode.Name, node.Name);
                         break;
 
                     //case "EmbeddedImages":
@@ -225,6 +254,9 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            if (isSubReport)
+                RenameSubReportComponents(page);
+
             #region Check PageSetting
             double printWidth = ToHi(rootNode.Attributes["PrintWidth"].Value);
 
@@ -235,7 +267,7 @@ namespace Stimulsoft.Report.Import
                 dataBand.ColumnWidth = Math.Round(width, 2);
             }
 
-            if (page.Margins.Left + page.Margins.Right + printWidth > page.PageWidth * 1.1)
+            if (!isSubReport && page.Margins.Left + page.Margins.Right + printWidth > page.PageWidth * 1.1)
             {
                 page.PaperSize = System.Drawing.Printing.PaperKind.Custom;
                 page.PageWidth = page.Margins.Left + page.Margins.Right + printWidth;
@@ -246,13 +278,15 @@ namespace Stimulsoft.Report.Import
             ProcessCrossSections(report, page);
             ProcessSectionNewPages();
             ProcessFillBands(report, page);
-            ConvertScript(report, rootNode.Attributes["ScriptLang"]?.Value ?? "C#");
+            ConvertScript(report, scriptLanguage);
+            // A subreport is joined to the rows of the data source of the layout, not to the data of the code.
+            ProcessSubReports(report, hasData: dataSource != null);
 
             #region Check DataSource
             // The data of a report without a data source is given by the code of the application.
             if (dataSource == null && (fields.Count > 0 || calcFields.Count > 0))
             {
-                dataSource = new StiDataTableSource(string.Empty, DataSourceName, DataSourceName);
+                dataSource = new StiDataTableSource(string.Empty, dataSourceName, dataSourceName);
                 report.Dictionary.DataSources.Add(dataSource);
             }
 
@@ -262,7 +296,7 @@ namespace Stimulsoft.Report.Import
 
                 foreach (var dataBand in dataBands)
                 {
-                    dataBand.DataSourceName = DataSourceName;
+                    dataBand.DataSourceName = dataSourceName;
                 }
             }
             else
@@ -284,6 +318,8 @@ namespace Stimulsoft.Report.Import
                         .Replace(DataBandPlaceholder, string.Empty);
             }
             #endregion
+
+            layoutDataSource = dataSource;
 
         }
         #endregion
@@ -439,6 +475,9 @@ namespace Stimulsoft.Report.Import
 
             page.Components.Add(band);
             sectionBands.Add(band);
+
+            if (!string.IsNullOrEmpty(band.Name))
+                controlsByName[band.Name] = band;
         }
         #endregion
 

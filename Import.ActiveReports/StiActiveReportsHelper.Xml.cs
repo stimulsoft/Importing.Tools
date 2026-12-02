@@ -241,7 +241,7 @@ namespace Stimulsoft.Report.Import
             }
 
             var column = GetXmlColumn(source, steps[steps.Length - 1].Trim());
-            relations.Insert(0, DataSourceName);
+            relations.Insert(0, dataSourceName);
             relations.Add(column);
             var value = string.Join(".", relations);
 
@@ -257,7 +257,7 @@ namespace Stimulsoft.Report.Import
                 return source;
 
             var name = CreateDataSourceName(path[path.Count - 1], report);
-            source = new StiDataTableSource(XmlDatabaseName + "." + tableName, name, name);
+            source = new StiDataTableSource(xmlDatabaseName + "." + tableName, name, name);
 
             report.Dictionary.DataSources.Add(source);
             xmlSources[tableName] = source;
@@ -314,13 +314,13 @@ namespace Stimulsoft.Report.Import
             return name;
         }
 
-        private static string CreateDataSourceName(string baseName, StiReport report)
+        private string CreateDataSourceName(string baseName, StiReport report)
         {
             baseName = StiNameValidator.CorrectName(baseName);
             var name = baseName;
             var index = 1;
 
-            while (report.Dictionary.DataSources.Contains(name) || name == DataSourceName)
+            while (report.Dictionary.DataSources.Contains(name) || name == dataSourceName)
             {
                 name = baseName + index++;
             }

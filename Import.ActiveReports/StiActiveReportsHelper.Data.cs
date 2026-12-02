@@ -79,8 +79,9 @@ namespace Stimulsoft.Report.Import
 
         private StiDataSource ProcessOleDbDataSource(XmlNode baseNode, StiReport report)
         {
-            var dataBase = new StiOleDbDatabase("OleDbConnection", string.Empty);
-            var dataSource = new StiOleDbSource("OleDbConnection", DataSourceName, DataSourceName);
+            var databaseName = CreateDatabaseName(report, "OleDbConnection");
+            var dataBase = new StiOleDbDatabase(databaseName, string.Empty);
+            var dataSource = new StiOleDbSource(databaseName, dataSourceName, dataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -112,8 +113,9 @@ namespace Stimulsoft.Report.Import
 
         private StiDataSource ProcessSqlDbDataSource(XmlNode baseNode, StiReport report)
         {
-            var dataBase = new StiSqlDatabase("SqlDbConnection", string.Empty);
-            var dataSource = new StiSqlSource("SqlDbConnection", DataSourceName, DataSourceName);
+            var databaseName = CreateDatabaseName(report, "SqlDbConnection");
+            var dataBase = new StiSqlDatabase(databaseName, string.Empty);
+            var dataSource = new StiSqlSource(databaseName, dataSourceName, dataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -184,13 +186,14 @@ namespace Stimulsoft.Report.Import
                 ThrowError(null, null, $"The data provider '{provider}' is not supported, " +
                     "the data source is imported without a connection.");
 
-                var tableSource = new StiDataTableSource(string.Empty, DataSourceName, DataSourceName);
+                var tableSource = new StiDataTableSource(string.Empty, dataSourceName, dataSourceName);
                 report.Dictionary.DataSources.Add(tableSource);
                 return tableSource;
             }
 
-            var dataBase = new StiSQLiteDatabase("SQLiteConnection", connectionString);
-            var dataSource = new StiSQLiteSource("SQLiteConnection", DataSourceName, DataSourceName, sql);
+            var databaseName = CreateDatabaseName(report, "SQLiteConnection");
+            var dataBase = new StiSQLiteDatabase(databaseName, connectionString);
+            var dataSource = new StiSQLiteSource(databaseName, dataSourceName, dataSourceName, sql);
 
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
@@ -213,13 +216,14 @@ namespace Stimulsoft.Report.Import
                     ThrowError(baseNode.Name, "#" + node.Name);
             }
 
-            var dataBase = new StiXmlDatabase(XmlDatabaseName, path);
+            xmlDatabaseName = CreateDatabaseName(report, "XmlConnection");
+            var dataBase = new StiXmlDatabase(xmlDatabaseName, path);
             dataBase.CastToColumnType = StiColumnTypeProcessing.CastToColumnType;
 
             xmlTablePath = GetXmlTablePath(path, pattern);
 
-            var dataSource = new StiDataTableSource(XmlDatabaseName + "." + GetXmlTableName(xmlTablePath),
-                DataSourceName, DataSourceName);
+            var dataSource = new StiDataTableSource(xmlDatabaseName + "." + GetXmlTableName(xmlTablePath),
+                dataSourceName, dataSourceName);
 
             xmlSources[GetXmlTableName(xmlTablePath)] = dataSource;
 
@@ -260,11 +264,12 @@ namespace Stimulsoft.Report.Import
             if (string.IsNullOrEmpty(separator))
                 separator = null;
 
-            var dataBase = new StiCsvDatabase("CsvConnection", path, 0, separator);
+            var databaseName = CreateDatabaseName(report, "CsvConnection");
+            var dataBase = new StiCsvDatabase(databaseName, path, 0, separator);
             dataBase.CastToColumnType = StiColumnTypeProcessing.CastToColumnType;
 
             var table = Path.GetFileNameWithoutExtension(path.Replace('\\', '/'));
-            var dataSource = new StiDataTableSource("CsvConnection." + table, DataSourceName, DataSourceName);
+            var dataSource = new StiDataTableSource(databaseName + "." + table, dataSourceName, dataSourceName);
 
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
@@ -357,6 +362,22 @@ namespace Stimulsoft.Report.Import
                 default:
                     return typeof(string);
             }
+        }
+
+        /// <summary>
+        /// A name of a database that the report does not have yet: a subreport adds its own databases.
+        /// </summary>
+        private static string CreateDatabaseName(StiReport report, string baseName)
+        {
+            var name = baseName;
+            var index = 1;
+
+            while (report.Dictionary.Databases.Contains(name))
+            {
+                name = baseName + ++index;
+            }
+
+            return name;
         }
 
         private void WarnEncryptedConnection(XmlNode baseNode, XmlNode node)
@@ -557,7 +578,13 @@ namespace Stimulsoft.Report.Import
             if (string.IsNullOrEmpty(prompt))
                 prompt = null;
 
+            var isNew = report.Dictionary.Variables[StiNameValidator.CorrectName(name)] == null;
             var variable = SetParameter(report, name, type, defaultValue, prompt, promptUser);
+
+            // A subreport links the parameters of its query to the fields of the main report.
+            sqlParameters[variable.Name] = name;
+            if (isNew)
+                createdVariables.Add(variable.Name);
 
             return quote + "{" + variable.Name + "}" + quote;
         }

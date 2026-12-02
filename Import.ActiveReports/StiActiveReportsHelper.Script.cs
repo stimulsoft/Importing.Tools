@@ -67,8 +67,8 @@ namespace Stimulsoft.Report.Import
 
             KeepScript(report, language);
 
-            var message = $"The script of the report ({language}) is not run by the engine, it is kept as a comment " +
-                "in the code of the report.";
+            var message = $"The script of {layoutName} ({language}) is not run by the engine, it is kept as " +
+                "a comment in the code of the report.";
 
             if (converted.Count > 0)
                 message += " Converted to the properties of the report: " + string.Join(", ", converted) + ".";
@@ -82,7 +82,7 @@ namespace Stimulsoft.Report.Import
         private void KeepScript(StiReport report, string language)
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"// The script of the report in ActiveReports ({language}), kept by the import.");
+            sb.AppendLine($"// The script of {layoutName} in ActiveReports ({language}), kept by the import.");
             sb.AppendLine("// The engine does not run it: move what is needed to the events of the components.");
 
             foreach (var line in scriptText.Replace("\r\n", "\n").Split('\n'))
@@ -297,7 +297,7 @@ namespace Stimulsoft.Report.Import
                         continue;
 
                     var targetName = GetScriptControlName(match.Groups["target"].Value);
-                    var target = report.GetComponentByName(targetName) as StiText;
+                    var target = FindControl(targetName) as StiText;
                     if (target == null)
                         continue;
 
@@ -372,7 +372,7 @@ namespace Stimulsoft.Report.Import
             text = fieldRefRegex.Replace(text, match =>
             {
                 var name = match.Groups["name"].Value;
-                tokens.Add(isFormula ? name : DataSourceName + "." + GetFieldName(name));
+                tokens.Add(isFormula ? name : dataSourceName + "." + GetFieldName(name));
                 return "@" + (tokens.Count - 1) + "@";
             });
 
@@ -384,7 +384,7 @@ namespace Stimulsoft.Report.Import
                         ? match.Groups["sectioned"].Value
                         : match.Groups["name"].Value;
 
-                    var control = report?.GetComponentByName(name) as StiText;
+                    var control = FindControl(name) as StiText;
                     var value = control != null ? GetTextExpression(control) : null;
                     if (value == null)
                         return match.Value;
@@ -444,7 +444,7 @@ namespace Stimulsoft.Report.Import
                     continue;
 
                 var bandName = assignments[0].Groups["section"].Value;
-                var band = sectionBands.FirstOrDefault(item => item.Name == bandName) as StiDataBand;
+                var band = FindControl(bandName) as StiDataBand;
                 if (band == null || assignments[1].Groups["section"].Value != bandName)
                     continue;
 
@@ -465,6 +465,15 @@ namespace Stimulsoft.Report.Import
                 band.EvenStyle = AddRowStyle(report, band.Name + "EvenRow", second.Value);
                 converted.Add("the colors of the rows of " + band.Name);
             }
+        }
+
+        /// <summary>
+        /// A control or a section by its name in the layout.
+        /// </summary>
+        private StiComponent FindControl(string name)
+        {
+            StiComponent component;
+            return name != null && controlsByName.TryGetValue(name, out component) ? component : null;
         }
 
         private static string AddRowStyle(StiReport report, string name, Color color)

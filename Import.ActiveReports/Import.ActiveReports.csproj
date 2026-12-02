@@ -123,6 +123,7 @@
     <Compile Include="StiActiveReportsHelper.Layout.cs" />
     <Compile Include="StiActiveReportsHelper.Script.cs" />
     <Compile Include="StiActiveReportsHelper.Style.cs" />
+    <Compile Include="StiActiveReportsHelper.SubReport.cs" />
     <Compile Include="StiActiveReportsHelper.Xml.cs" />
     <Compile Include="StiActiveReportsHelper.cs" />
     <Compile Include="StiTreeViewLog.cs" />

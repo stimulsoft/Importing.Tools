@@ -61,7 +61,7 @@ namespace Stimulsoft.Report.Import
             }
 
             // A style of the report has all the properties of its parents, as the controls of the class get them.
-            foreach (var styleName in styleSheet.Keys)
+            foreach (var styleName in styleSheet.Keys.Where(name => !report.Styles.Contains(name)))
             {
                 var style = ParseStringToStyle(ToStyleString(GetStyleProperties(styleName)), new StiTextOptions());
                 style.Name = styleName;
