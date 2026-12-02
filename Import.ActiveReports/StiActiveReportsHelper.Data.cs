@@ -81,6 +81,7 @@ namespace Stimulsoft.Report.Import
         {
             var databaseName = CreateDatabaseName(report, "OleDbConnection");
             var dataBase = new StiOleDbDatabase(databaseName, string.Empty);
+            string encryptedConnection = null;
             var dataSource = new StiOleDbSource(databaseName, dataSourceName, dataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
@@ -93,7 +94,7 @@ namespace Stimulsoft.Report.Import
 
                     case "ConnectE":
                     case "ConnectF":
-                        WarnEncryptedConnection(baseNode, node);
+                        encryptedConnection = node.Name;
                         break;
 
                     case "SQL":
@@ -106,6 +107,8 @@ namespace Stimulsoft.Report.Import
                 }
             }
 
+            CheckConnectionString(baseNode, encryptedConnection, dataBase.ConnectionString, databaseName, dataSource);
+
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
             return dataSource;
@@ -115,6 +118,7 @@ namespace Stimulsoft.Report.Import
         {
             var databaseName = CreateDatabaseName(report, "SqlDbConnection");
             var dataBase = new StiSqlDatabase(databaseName, string.Empty);
+            string encryptedConnection = null;
             var dataSource = new StiSqlSource(databaseName, dataSourceName, dataSourceName);
 
             foreach (XmlNode node in baseNode.Attributes)
@@ -127,7 +131,7 @@ namespace Stimulsoft.Report.Import
 
                     case "ConnectE":
                     case "ConnectF":
-                        WarnEncryptedConnection(baseNode, node);
+                        encryptedConnection = node.Name;
                         break;
 
                     case "SQL":
@@ -139,6 +143,8 @@ namespace Stimulsoft.Report.Import
                         break;
                 }
             }
+
+            CheckConnectionString(baseNode, encryptedConnection, dataBase.ConnectionString, databaseName, dataSource);
 
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
@@ -154,6 +160,7 @@ namespace Stimulsoft.Report.Import
             var provider = baseNode.Attributes["Name"]?.Value ?? string.Empty;
             var connectionString = string.Empty;
             var sql = string.Empty;
+            string encryptedConnection = null;
 
             foreach (XmlNode node in baseNode.Attributes)
             {
@@ -168,7 +175,7 @@ namespace Stimulsoft.Report.Import
 
                     case "ConnectE":
                     case "ConnectF":
-                        WarnEncryptedConnection(baseNode, node);
+                        encryptedConnection = node.Name;
                         break;
 
                     case "SQL":
@@ -194,6 +201,8 @@ namespace Stimulsoft.Report.Import
             var databaseName = CreateDatabaseName(report, "SQLiteConnection");
             var dataBase = new StiSQLiteDatabase(databaseName, connectionString);
             var dataSource = new StiSQLiteSource(databaseName, dataSourceName, dataSourceName, sql);
+
+            CheckConnectionString(baseNode, encryptedConnection, connectionString, databaseName, dataSource);
 
             report.Dictionary.Databases.Add(dataBase);
             report.Dictionary.DataSources.Add(dataSource);
@@ -380,10 +389,26 @@ namespace Stimulsoft.Report.Import
             return name;
         }
 
-        private void WarnEncryptedConnection(XmlNode baseNode, XmlNode node)
+        /// <summary>
+        /// A database without the connection string cannot connect, and the report would not be printed at all.
+        /// The source does not connect on start: the report is printed without the data until the connection
+        /// string is set and the connection on start is turned on again.
+        /// </summary>
+        private void CheckConnectionString(XmlNode baseNode, string encryptedConnection, string connectionString,
+            string databaseName, StiDataSource dataSource)
         {
-            ThrowError(null, null, $"{baseNode.Name}: the connection string is encrypted ({node.Name}) " +
-                "and cannot be read, set the connection of the database by hand.");
+            if (!string.IsNullOrWhiteSpace(connectionString))
+                return;
+
+            dataSource.ConnectOnStart = false;
+
+            var reason = encryptedConnection != null
+                ? $"is encrypted ({encryptedConnection}) and cannot be read"
+                : "is empty";
+
+            ThrowError(null, null, $"{baseNode.Name}: the connection string {reason}. Set the connection string " +
+                $"of the database '{databaseName}' and turn on Connect On Start of the data source " +
+                $"'{dataSource.Name}'.");
         }
 
         /// <summary>
