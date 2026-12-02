@@ -79,6 +79,49 @@ namespace Stimulsoft.Report.Import
             new List<Tuple<StiCrossLinePrimitive, StiBand, double>>();
         private Dictionary<StiBand, int> sectionNewPages = new Dictionary<StiBand, int>();
         private List<StiDataBand> fillBands = new List<StiDataBand>();
+        private string scriptText;
+        private static readonly Regex csHandlerRegex = new Regex(
+            @"(?:(?:public|private|protected|internal|static)\s+)*(?:void|bool|object|int|string)\s+" +
+            @"(?<name>\w+_\w+)\s*\([^)]*\)\s*\{", RegexOptions.Compiled);
+        private static readonly Regex vbHandlerRegex = new Regex(
+            @"(?:(?:Public|Private|Protected|Friend|Shared)\s+)*(?:Sub|Function)\s+(?<name>\w+_\w+)\s*\([^)]*\)" +
+            @"(?:\s+As\s+[\w.]+)?(?<body>.*?)\bEnd\s+(?:Sub|Function)",
+            RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.IgnoreCase);
+        private static readonly Regex csColorMemberRegex = new Regex(
+            @"(?:(?:private|public|protected|static|readonly)\s+)*(?:System\.Drawing\.)?Color\s+(?<name>\w+)\s*=" +
+            @"\s*(?<value>[^;]+);", RegexOptions.Compiled);
+        private static readonly Regex vbColorMemberRegex = new Regex(
+            @"(?:Private|Public|Dim|Protected|Shared)\s+(?<name>\w+)\s+As\s+(?:System\.Drawing\.)?Color\s*=" +
+            @"\s*(?<value>[^\r\n]+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex csLocalRegex = new Regex(
+            @"\b(?:double|decimal|float|int|long|var|object|string|System\.\w+)\s+(?<name>\w+)\s*=\s*(?<value>[^;]+);",
+            RegexOptions.Compiled);
+        private static readonly Regex vbLocalRegex = new Regex(
+            @"\bDim\s+(?<name>\w+)\s+As\s+[\w.]+\s*=\s*(?<value>[^\r\n]+)",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        private static readonly Regex csFieldAssignRegex = new Regex(
+            @"Fields\s*\[\s*""(?<name>\w+)""\s*\]\s*\.Value\s*=\s*(?<value>[^;]+);", RegexOptions.Compiled);
+        private static readonly Regex vbFieldAssignRegex = new Regex(
+            @"Fields\s*\(\s*""(?<name>\w+)""\s*\)\s*\.Value\s*=\s*(?<value>[^\r\n]+)", RegexOptions.Compiled);
+        private static readonly Regex fieldRefRegex = new Regex(
+            @"(?:(?:rpt|this|Me)\s*\.\s*)?Fields\s*[\[\(]\s*""(?<name>[^""]+)""\s*[\]\)]\s*\.\s*Value",
+            RegexOptions.Compiled);
+        private static readonly Regex controlRefRegex = new Regex(
+            @"(?:\(\s*\(\s*[\w.]+\s*\)\s*(?:rpt|this)\.Sections\s*\[\s*""\w+""\s*\]\s*\.Controls\s*\[\s*" +
+            @"""(?<sectioned>\w+)""\s*\]\s*\)" +
+            @"|(?:DirectCast|CType)\s*\(\s*(?:rpt|Me)\.Sections\s*\(\s*""\w+""\s*\)\s*\.Controls\s*\(\s*" +
+            @"""(?<sectioned>\w+)""\s*\)\s*,\s*[\w.]+\s*\)" +
+            @"|(?<![\w.])(?:(?:this|Me)\.)?(?<name>\w+))\s*\.\s*(?:Value|Text)\b", RegexOptions.Compiled);
+        private static readonly Regex controlAssignRegex = new Regex(
+            @"^(?<target>\(\s*\(\s*[\w.]+\s*\)\s*(?:rpt|this)\.Sections\s*\[\s*""\w+""\s*\]\s*\.Controls" +
+            @"\s*\[\s*""\w+""\s*\]\s*\)" +
+            @"|(?:DirectCast|CType)\s*\(\s*(?:rpt|Me)\.Sections\s*\(\s*""\w+""\s*\)\s*\.Controls\s*\(\s*" +
+            @"""\w+""\s*\)\s*,\s*[\w.]+\s*\)" +
+            @"|(?:(?:this|Me)\.)?\w+)\s*\.\s*(?:Value|Text)\s*=(?!=)\s*(?<value>.+)$",
+            RegexOptions.Compiled | RegexOptions.Singleline);
+        private static readonly Regex sectionColorRegex = new Regex(
+            @"(?:(?:rpt|this|Me)\.Sections\s*[\[\(]\s*""(?<section>\w+)""\s*[\]\)]|(?:(?:this|Me)\.)?(?<section>\w+))" +
+            @"\s*\.\s*BackColor\s*=\s*(?<value>[^;\r\n]+)", RegexOptions.Compiled);
         private static readonly Regex reportInfoRegex =
             new Regex(@"\{(?<name>\w+)(?::(?<format>[^}]*))?\}", RegexOptions.Compiled);
         private static readonly Regex sqlParameterRegex =
@@ -105,6 +148,7 @@ namespace Stimulsoft.Report.Import
             this.crossSections.Clear();
             this.sectionNewPages.Clear();
             this.fillBands.Clear();
+            this.scriptText = null;
             report.ReportUnit = StiReportUnitType.HundredthsOfInch;
 
             // The fields have no types in the layout and the expressions of the fields are written in the code
@@ -163,6 +207,10 @@ namespace Stimulsoft.Report.Import
                         ProcessStyleSheet(node, report);
                         break;
 
+                    case "Script":
+                        scriptText = node.InnerText;
+                        break;
+
                     //case "EmbeddedImages":
                     //    ProcessEmbeddedImagesType(node);
                     //    break;
@@ -198,6 +246,7 @@ namespace Stimulsoft.Report.Import
             ProcessCrossSections(report, page);
             ProcessSectionNewPages();
             ProcessFillBands(report, page);
+            ConvertScript(report, rootNode.Attributes["ScriptLang"]?.Value ?? "C#");
 
             #region Check DataSource
             // The data of a report without a data source is given by the code of the application.
