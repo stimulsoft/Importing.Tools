@@ -81,6 +81,10 @@ namespace Stimulsoft.Report.Import
                     component = ProcessARShape(baseNode, report, page, band);
                     break;
 
+                case "AR.ChartControl":
+                    component = ProcessARChart(baseNode, report);
+                    break;
+
                 case "AR.Barcode":
                     component = ProcessARBarcode(baseNode, report, page, band);
                     break;
