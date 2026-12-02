@@ -34,6 +34,7 @@ using System.Drawing;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using Stimulsoft.Base.Drawing;
 using Stimulsoft.Report;
@@ -168,8 +169,82 @@ namespace Stimulsoft.Report.Import
                 text.ShrinkFontToFit = true;
             }
 
+            ApplyStyleBorders(properties, component);
+
             if (className != null && string.IsNullOrWhiteSpace(inline) && styleSheet.ContainsKey(className))
                 component.ComponentStyle = className;
+        }
+
+        /// <summary>
+        /// The sides of the border written in the style: border-bottom-style: solid; border-bottom-width: 3px;
+        /// border-bottom-color: red. A side without the style is not drawn.
+        /// </summary>
+        private static void ApplyStyleBorders(Dictionary<string, string> properties, StiComponent component)
+        {
+            var border = component as IStiBorder;
+            if (border == null)
+                return;
+
+            StiAdvancedBorder advanced = null;
+
+            foreach (var side in new[] { "top", "right", "bottom", "left" })
+            {
+                string cssStyle;
+                if (!properties.TryGetValue("border-" + side + "-style", out cssStyle))
+                    continue;
+
+                var penStyle = ParseCssBorderStyle(cssStyle);
+                if (penStyle == StiPenStyle.None)
+                    continue;
+
+                if (advanced == null)
+                    advanced = border.Border as StiAdvancedBorder ?? new StiAdvancedBorder();
+
+                var borderSide = side == "top" ? advanced.TopSide
+                    : side == "right" ? advanced.RightSide
+                    : side == "bottom" ? advanced.BottomSide
+                    : advanced.LeftSide;
+
+                borderSide.Style = penStyle;
+
+                string width;
+                double size;
+                if (properties.TryGetValue("border-" + side + "-width", out width) &&
+                    double.TryParse(Regex.Match(width, @"[\d.]+").Value, NumberStyles.Float,
+                        CultureInfo.InvariantCulture, out size) && size > 0)
+                {
+                    borderSide.Size = size;
+                }
+
+                string color;
+                if (properties.TryGetValue("border-" + side + "-color", out color))
+                    borderSide.Color = ParseStyleColor(color);
+            }
+
+            if (advanced != null)
+                border.Border = advanced;
+        }
+
+        private static StiPenStyle ParseCssBorderStyle(string value)
+        {
+            switch (value.Trim().ToLowerInvariant())
+            {
+                case "none":
+                case "hidden":
+                    return StiPenStyle.None;
+
+                case "dashed":
+                    return StiPenStyle.Dash;
+
+                case "dotted":
+                    return StiPenStyle.Dot;
+
+                case "double":
+                    return StiPenStyle.Double;
+
+                default:
+                    return StiPenStyle.Solid;
+            }
         }
 
         /// <summary>
@@ -361,7 +436,9 @@ namespace Stimulsoft.Report.Import
                         //    break;
 
                         default:
-                            ThrowError("Style", attributeName);
+                            // The sides of the border are applied to the component, see ApplyStyleBorders.
+                            if (!attributeName.StartsWith("border-"))
+                                ThrowError("Style", attributeName);
                             break;
                     }
                 }

@@ -71,7 +71,7 @@ namespace Stimulsoft.Report.Import
                 "a comment in the code of the report.";
 
             if (converted.Count > 0)
-                message += " Converted to the properties of the report: " + string.Join(", ", converted) + ".";
+                message += " Converted to the properties of the report: " + string.Join(", ", converted.Distinct()) + ".";
 
             ThrowError(null, null, message);
         }
@@ -279,10 +279,14 @@ namespace Stimulsoft.Report.Import
         {
             foreach (var handler in handlers)
             {
-                if (!(handler.Key.EndsWith("_Format") || handler.Key.EndsWith("_BeforePrint")))
+                // The start of the report sets the date of today to the texts, the rest of it is not converted.
+                var isReportStart = handler.Key.EndsWith("_ReportStart");
+                var isSectionEvent = handler.Key.EndsWith("_Format") || handler.Key.EndsWith("_BeforePrint");
+
+                if (!isReportStart && !isSectionEvent)
                     continue;
 
-                if (handler.Key.StartsWith("ActiveReport_") || HasScriptBranches(handler.Value))
+                if (isSectionEvent && (handler.Key.StartsWith("ActiveReport_") || HasScriptBranches(handler.Value)))
                     continue;
 
                 var locals = GetScriptLocals(handler.Value, isVb);
@@ -294,6 +298,10 @@ namespace Stimulsoft.Report.Import
                 {
                     var match = controlAssignRegex.Match(statement.Trim());
                     if (!match.Success)
+                        continue;
+
+                    if (isReportStart && !Regex.IsMatch(match.Groups["value"].Value.Trim().TrimEnd(';'),
+                        @"^DateTime\.(Today|Now)(\.\w+)?$"))
                         continue;
 
                     var targetName = GetScriptControlName(match.Groups["target"].Value);
@@ -402,15 +410,75 @@ namespace Stimulsoft.Report.Import
                 string.Empty);
             text = Regex.Replace(text, @"(\[String\]|String|string)\.Format\s*\(", "Format(");
 
+            // The conversion to an integer drops the fraction in C#, the cast of the interpretation rounds.
+            text = Regex.Replace(text, @"\b(int|Int32|long|Int64)\.Parse\s*\(\s*(?<value>@\d+@)\s*\.ToString\(\)\s*\)",
+                "Math.Truncate(${value})");
+            text = ConvertIntegerCasts(text);
+
             var rest = Regex.Replace(text,
-                @"@\d+@|""[^""]*""|\b\d+(\.\d+)?\b|\bFormat\(|\bDateTime\.(Today|Now)(\.\w+)?", " ");
+                @"@\d+@|""[^""]*""|\b\d+(\.\d+)?\b|\bFormat\(|\bMath\.Truncate\(|\bDateTime\.(Today|Now)(\.\w+)?", " ");
             if (Regex.IsMatch(rest, @"[^\s+\-*/(),]"))
                 return null;
 
-            if (tokens.Count == 0)
+            // An expression without fields and controls is a value of the code, the date of today as a rule.
+            if (tokens.Count == 0 && !text.Contains("DateTime."))
                 return null;
 
             return Regex.Replace(text, @"@(?<index>\d+)@", match => tokens[int.Parse(match.Groups["index"].Value)]);
+        }
+
+        /// <summary>
+        /// Replaces a cast to an integer by Math.Truncate of its operand: a token or an expression in brackets,
+        /// (int) ((double)x * 0.05) gives Math.Truncate((x * 0.05)).
+        /// </summary>
+        private static string ConvertIntegerCasts(string text)
+        {
+            var castRegex = new Regex(@"\(\s*(int|Int32|long|Int64)\s*\)\s*");
+
+            while (true)
+            {
+                var match = castRegex.Match(text);
+                if (!match.Success)
+                    return text;
+
+                var start = match.Index + match.Length;
+                int end;
+
+                var token = Regex.Match(text.Substring(start), @"^@\d+@");
+                if (token.Success)
+                {
+                    end = start + token.Length;
+                }
+                else if (start < text.Length && text[start] == '(')
+                {
+                    end = FindClosingBracket(text, start) + 1;
+                    if (end <= start)
+                        return text;
+                }
+                else
+                {
+                    return text;
+                }
+
+                text = text.Substring(0, match.Index) + "Math.Truncate(" + text.Substring(start, end - start) + ")" +
+                    text.Substring(end);
+            }
+        }
+
+        private static int FindClosingBracket(string text, int start)
+        {
+            var depth = 0;
+
+            for (var pos = start; pos < text.Length; pos++)
+            {
+                if (text[pos] == '(')
+                    depth++;
+
+                else if (text[pos] == ')' && --depth == 0)
+                    return pos;
+            }
+
+            return -1;
         }
 
         /// <summary>

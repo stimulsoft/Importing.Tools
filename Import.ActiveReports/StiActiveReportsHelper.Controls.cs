@@ -732,7 +732,13 @@ namespace Stimulsoft.Report.Import
                 {
                     case "FormatString":
                     case "Style":
+                        break;
+
+                    // The pages are counted in the group: its header starts the numbers again.
                     case "SummaryGroup":
+                        var groupHeader = FindControl(node.Value) as StiGroupHeaderBand;
+                        if (groupHeader != null)
+                            groupHeader.ResetPageNumber = true;
                         break;
 
                     case "CanShrink":
