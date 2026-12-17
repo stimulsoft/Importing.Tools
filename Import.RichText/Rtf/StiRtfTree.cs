@@ -66,33 +66,36 @@ namespace Stimulsoft.Report.Import
             {
                 if (tokens == null)
                 {
-                    tokens = new Hashtable();
+                    //other threads must not see a partly filled table
+                    var table = new Hashtable();
                     //header and info
-                    tokens["fonttbl"] = 0;
-                    tokens["filetbl"] = 0;
-                    tokens["colortbl"] = 0;
-                    tokens["stylesheet"] = 0;
-                    tokens["listtables"] = 0;
-                    tokens["revtbl"] = 0;
-                    tokens["rsidtable"] = 0;
-                    tokens["generator"] = 0;
-                    tokens["info"] = 0;
+                    table["fonttbl"] = 0;
+                    table["filetbl"] = 0;
+                    table["colortbl"] = 0;
+                    table["stylesheet"] = 0;
+                    table["listtables"] = 0;
+                    table["revtbl"] = 0;
+                    table["rsidtable"] = 0;
+                    table["generator"] = 0;
+                    table["info"] = 0;
                     //bands
-                    tokens["paperh"] = 1;
-                    tokens["paperw"] = 1;
-                    tokens["margl"] = 1;
-                    tokens["margr"] = 1;
-                    tokens["margt"] = 1;
-                    tokens["margb"] = 1;
-                    tokens["sectd"] = 1;
-                    tokens["trowd"] = 1;
-                    tokens["pard"] = 1;
-                    tokens["plain"] = 1;
-                    tokens["viewkind"] = 1;
-                    tokens["nowidctlpar"] = 1;
-                    tokens["widowctrl"] = 1;
-                    tokens["headery"] = 1;
-                    tokens["footery"] = 1;
+                    table["paperh"] = 1;
+                    table["paperw"] = 1;
+                    table["margl"] = 1;
+                    table["margr"] = 1;
+                    table["margt"] = 1;
+                    table["margb"] = 1;
+                    table["sectd"] = 1;
+                    table["trowd"] = 1;
+                    table["pard"] = 1;
+                    table["plain"] = 1;
+                    table["viewkind"] = 1;
+                    table["nowidctlpar"] = 1;
+                    table["widowctrl"] = 1;
+                    table["headery"] = 1;
+                    table["footery"] = 1;
+
+                    tokens = table;
                 }
                 return tokens;
             }

@@ -557,7 +557,6 @@ namespace Stimulsoft.Report.Import
             style.AllowUseBorderSides = false;
             style.AllowUseImage = false;
             style.AllowUseTextFormat = false;
-            style.AllowUseTextOptions = false;
 
             report.Styles.Add(style);
             return name;

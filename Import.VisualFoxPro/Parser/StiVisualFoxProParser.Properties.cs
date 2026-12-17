@@ -64,38 +64,41 @@ namespace Stimulsoft.Report.Import
             {
                 if (typesList == null)
                 {
-                    typesList = new Hashtable();
-                    typesList["bool"] = TypeCode.Boolean;
-                    typesList["Boolean"] = TypeCode.Boolean;
-                    typesList["byte"] = TypeCode.Byte;
-                    typesList["Byte"] = TypeCode.Byte;
-                    typesList["sbyte"] = TypeCode.SByte;
-                    typesList["Sbyte"] = TypeCode.SByte;
-                    typesList["char"] = TypeCode.Char;
-                    typesList["Char"] = TypeCode.Char;
-                    typesList["decimal"] = TypeCode.Decimal;
-                    typesList["Decimal"] = TypeCode.Decimal;
-                    typesList["double"] = TypeCode.Double;
-                    typesList["Double"] = TypeCode.Double;
-                    typesList["float"] = TypeCode.Single;
-                    typesList["Single"] = TypeCode.Single;
-                    typesList["int"] = TypeCode.Int32;
-                    typesList["uint"] = TypeCode.UInt32;
-                    typesList["long"] = TypeCode.Int64;
-                    typesList["ulong"] = TypeCode.UInt64;
-                    typesList["short"] = TypeCode.Int16;
-                    typesList["Int16"] = TypeCode.Int16;
-                    typesList["Int32"] = TypeCode.Int32;
-                    typesList["Int64"] = TypeCode.Int64;
-                    typesList["ushort"] = TypeCode.UInt16;
-                    typesList["UInt16"] = TypeCode.UInt16;
-                    typesList["UInt32"] = TypeCode.UInt32;
-                    typesList["UInt64"] = TypeCode.UInt64;
-                    typesList["object"] = TypeCode.Object;
-                    typesList["string"] = TypeCode.String;
-                    typesList["String"] = TypeCode.String;
-                    typesList["DateTime"] = TypeCode.DateTime;
-                    typesList["DateTime"] = TypeCode.DateTime;
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
+                    list["bool"] = TypeCode.Boolean;
+                    list["Boolean"] = TypeCode.Boolean;
+                    list["byte"] = TypeCode.Byte;
+                    list["Byte"] = TypeCode.Byte;
+                    list["sbyte"] = TypeCode.SByte;
+                    list["Sbyte"] = TypeCode.SByte;
+                    list["char"] = TypeCode.Char;
+                    list["Char"] = TypeCode.Char;
+                    list["decimal"] = TypeCode.Decimal;
+                    list["Decimal"] = TypeCode.Decimal;
+                    list["double"] = TypeCode.Double;
+                    list["Double"] = TypeCode.Double;
+                    list["float"] = TypeCode.Single;
+                    list["Single"] = TypeCode.Single;
+                    list["int"] = TypeCode.Int32;
+                    list["uint"] = TypeCode.UInt32;
+                    list["long"] = TypeCode.Int64;
+                    list["ulong"] = TypeCode.UInt64;
+                    list["short"] = TypeCode.Int16;
+                    list["Int16"] = TypeCode.Int16;
+                    list["Int32"] = TypeCode.Int32;
+                    list["Int64"] = TypeCode.Int64;
+                    list["ushort"] = TypeCode.UInt16;
+                    list["UInt16"] = TypeCode.UInt16;
+                    list["UInt32"] = TypeCode.UInt32;
+                    list["UInt64"] = TypeCode.UInt64;
+                    list["object"] = TypeCode.Object;
+                    list["string"] = TypeCode.String;
+                    list["String"] = TypeCode.String;
+                    list["DateTime"] = TypeCode.DateTime;
+                    list["DateTime"] = TypeCode.DateTime;
+
+                    typesList = list;
                 }
                 return typesList;
             }
@@ -115,13 +118,16 @@ namespace Stimulsoft.Report.Import
             {
                 if (systemVariablesList == null)
                 {
-                    systemVariablesList = new Hashtable();
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
 
                     for (int index = 0; index < FoxProSystemVariables.Count; index++)
                     {
                         var sysVariable = FoxProSystemVariables[index];
-                        systemVariablesList[sysVariable.Name.ToLowerInvariant()] = (StiSystemVariableType)(index + 1);
+                        list[sysVariable.Name.ToLowerInvariant()] = (StiSystemVariableType)(index + 1);
                     }
+
+                    systemVariablesList = list;
                 }
                 return systemVariablesList;
             }
@@ -134,32 +140,35 @@ namespace Stimulsoft.Report.Import
             {
                 if (propertiesList == null)
                 {
-                    propertiesList = new Hashtable();
-                    propertiesList["Year"] = StiPropertyType.Year;
-                    propertiesList["Month"] = StiPropertyType.Month;
-                    propertiesList["Day"] = StiPropertyType.Day;
-                    propertiesList["Hour"] = StiPropertyType.Hour;
-                    propertiesList["Minute"] = StiPropertyType.Minute;
-                    propertiesList["Second"] = StiPropertyType.Second;
-                    propertiesList["Length"] = StiPropertyType.Length;
-                    propertiesList["From"] = StiPropertyType.From;
-                    propertiesList["To"] = StiPropertyType.To;
-                    propertiesList["FromDate"] = StiPropertyType.FromDate;
-                    propertiesList["ToDate"] = StiPropertyType.ToDate;
-                    propertiesList["FromTime"] = StiPropertyType.FromTime;
-                    propertiesList["ToTime"] = StiPropertyType.ToTime;
-                    propertiesList["SelectedLine"] = StiPropertyType.SelectedLine;
-                    propertiesList["Name"] = StiPropertyType.Name;
-                    propertiesList["TagValue"] = StiPropertyType.TagValue;
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
+                    list["Year"] = StiPropertyType.Year;
+                    list["Month"] = StiPropertyType.Month;
+                    list["Day"] = StiPropertyType.Day;
+                    list["Hour"] = StiPropertyType.Hour;
+                    list["Minute"] = StiPropertyType.Minute;
+                    list["Second"] = StiPropertyType.Second;
+                    list["Length"] = StiPropertyType.Length;
+                    list["From"] = StiPropertyType.From;
+                    list["To"] = StiPropertyType.To;
+                    list["FromDate"] = StiPropertyType.FromDate;
+                    list["ToDate"] = StiPropertyType.ToDate;
+                    list["FromTime"] = StiPropertyType.FromTime;
+                    list["ToTime"] = StiPropertyType.ToTime;
+                    list["SelectedLine"] = StiPropertyType.SelectedLine;
+                    list["Name"] = StiPropertyType.Name;
+                    list["TagValue"] = StiPropertyType.TagValue;
 
-                    propertiesList["Days"] = StiPropertyType.Days;
-                    propertiesList["Hours"] = StiPropertyType.Hours;
-                    propertiesList["Milliseconds"] = StiPropertyType.Milliseconds;
-                    propertiesList["Minutes"] = StiPropertyType.Minutes;
-                    propertiesList["Seconds"] = StiPropertyType.Seconds;
-                    propertiesList["Ticks"] = StiPropertyType.Ticks;
+                    list["Days"] = StiPropertyType.Days;
+                    list["Hours"] = StiPropertyType.Hours;
+                    list["Milliseconds"] = StiPropertyType.Milliseconds;
+                    list["Minutes"] = StiPropertyType.Minutes;
+                    list["Seconds"] = StiPropertyType.Seconds;
+                    list["Ticks"] = StiPropertyType.Ticks;
 
-                    propertiesList["Count"] = StiPropertyType.Count;
+                    list["Count"] = StiPropertyType.Count;
+
+                    propertiesList = list;
                 }
                 return propertiesList;
             }
@@ -321,13 +330,16 @@ namespace Stimulsoft.Report.Import
             {
                 if (functionsList == null)
                 {
-                    functionsList = new Hashtable();
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
 
                     for (int index = 0; index < FoxProFunctions.Count; index++)
                     {
                         var func = FoxProFunctions[index];
-                        functionsList[func.Name.ToLowerInvariant()] = (StiFunctionType)(index + 1);
+                        list[func.Name.ToLowerInvariant()] = (StiFunctionType)(index + 1);
                     }
+
+                    functionsList = list;
                 }
                 return functionsList;
             }
@@ -342,28 +354,31 @@ namespace Stimulsoft.Report.Import
             {
                 if (methodsList == null)
                 {
-                    methodsList = new Hashtable();
-                    //methodsList[""] = StiFunctionType.FunctionNameSpace;
-                    methodsList["Substring"] = StiMethodType.Substring;
-                    methodsList["ToString"] = StiMethodType.ToString;
-                    methodsList["ToLower"] = StiMethodType.ToLower;
-                    methodsList["ToUpper"] = StiMethodType.ToUpper;
-                    methodsList["IndexOf"] = StiMethodType.IndexOf;
-                    methodsList["StartsWith"] = StiMethodType.StartsWith;
-                    methodsList["EndsWith"] = StiMethodType.EndsWith;
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
+                    //list[""] = StiFunctionType.FunctionNameSpace;
+                    list["Substring"] = StiMethodType.Substring;
+                    list["ToString"] = StiMethodType.ToString;
+                    list["ToLower"] = StiMethodType.ToLower;
+                    list["ToUpper"] = StiMethodType.ToUpper;
+                    list["IndexOf"] = StiMethodType.IndexOf;
+                    list["StartsWith"] = StiMethodType.StartsWith;
+                    list["EndsWith"] = StiMethodType.EndsWith;
 
-                    methodsList["Parse"] = StiMethodType.Parse;
-                    methodsList["Contains"] = StiMethodType.Contains;
-                    methodsList["GetData"] = StiMethodType.GetData;
-                    methodsList["ToQueryString"] = StiMethodType.ToQueryString;
+                    list["Parse"] = StiMethodType.Parse;
+                    list["Contains"] = StiMethodType.Contains;
+                    list["GetData"] = StiMethodType.GetData;
+                    list["ToQueryString"] = StiMethodType.ToQueryString;
 
-                    methodsList["AddYears"] = StiMethodType.AddYears;
-                    methodsList["AddMonths"] = StiMethodType.AddMonths;
-                    methodsList["AddDays"] = StiMethodType.AddDays;
-                    methodsList["AddHours"] = StiMethodType.AddHours;
-                    methodsList["AddMinutes"] = StiMethodType.AddMinutes;
-                    methodsList["AddSeconds"] = StiMethodType.AddSeconds;
-                    methodsList["AddMilliseconds"] = StiMethodType.AddMilliseconds;
+                    list["AddYears"] = StiMethodType.AddYears;
+                    list["AddMonths"] = StiMethodType.AddMonths;
+                    list["AddDays"] = StiMethodType.AddDays;
+                    list["AddHours"] = StiMethodType.AddHours;
+                    list["AddMinutes"] = StiMethodType.AddMinutes;
+                    list["AddSeconds"] = StiMethodType.AddSeconds;
+                    list["AddMilliseconds"] = StiMethodType.AddMilliseconds;
+
+                    methodsList = list;
                 }
                 return methodsList;
             }
@@ -377,12 +392,15 @@ namespace Stimulsoft.Report.Import
             {
                 if (parametersList == null)
                 {
-                    parametersList = new Hashtable();
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
 
                     #region Fill parameters list
                                       
-                    //parametersList[StiFunctionType.Rank] = StiParameterNumber.Param2;
+                    //list[StiFunctionType.Rank] = StiParameterNumber.Param2;
                     #endregion
+
+                    parametersList = list;
                 }
                 return parametersList;
             }
@@ -416,22 +434,25 @@ namespace Stimulsoft.Report.Import
             {
                 if (constantsList == null)
                 {
-                    constantsList = new Hashtable();
-                    constantsList[".t."] = true;
-                    constantsList[".f."] = false;
-                    constantsList["null"] = null;
-                    constantsList["DBNull"] = namespaceObj;
-                    constantsList["DBNull.Value"] = DBNull.Value;
+                    //other threads must not see a partly filled table
+                    var list = new Hashtable();
+                    list[".t."] = true;
+                    list[".f."] = false;
+                    list["null"] = null;
+                    list["DBNull"] = namespaceObj;
+                    list["DBNull.Value"] = DBNull.Value;
 
-                    constantsList["MidpointRounding"] = namespaceObj;
-                    constantsList["MidpointRounding.ToEven"] = MidpointRounding.ToEven;
-                    constantsList["MidpointRounding.AwayFromZero"] = MidpointRounding.AwayFromZero;
+                    list["MidpointRounding"] = namespaceObj;
+                    list["MidpointRounding.ToEven"] = MidpointRounding.ToEven;
+                    list["MidpointRounding.AwayFromZero"] = MidpointRounding.AwayFromZero;
 
-                    //constantsList["StiRankOrder"] = namespaceObj;
-                    //constantsList["StiRankOrder.Asc"] = StiRankOrder.Asc;
-                    //constantsList["StiRankOrder.Desc"] = StiRankOrder.Desc;
+                    //list["StiRankOrder"] = namespaceObj;
+                    //list["StiRankOrder.Asc"] = StiRankOrder.Asc;
+                    //list["StiRankOrder.Desc"] = StiRankOrder.Desc;
 
-                    //constantsList[""] = ;
+                    //list[""] = ;
+
+                    constantsList = list;
                 }
                 return constantsList;
             }

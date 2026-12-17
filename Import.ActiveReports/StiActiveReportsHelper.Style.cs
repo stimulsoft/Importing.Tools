@@ -641,14 +641,17 @@ namespace Stimulsoft.Report.Import
                         {"Yellow",	    "#FFFF00"},
                         {"YellowGreen",	"#9ACD32"}};
 
-                        HtmlNameToColor = new Hashtable();
+                        //other threads must not see a partly filled table
+                        var nameToColor = new Hashtable();
                         for (int index = 0; index < initData.GetLength(0); index++)
                         {
                             string key = initData[index, 0].ToLowerInvariant();
                             int colorInt = Convert.ToInt32(initData[index, 1].Substring(1), 16);
                             Color value = Color.FromArgb(0xFF, (colorInt >> 16) & 0xFF, (colorInt >> 8) & 0xFF, colorInt & 0xFF);
-                            HtmlNameToColor[key] = value;
+                            nameToColor[key] = value;
                         }
+
+                        HtmlNameToColor = nameToColor;
                         #endregion
                     }
                     string colorSt = colorAttribute.ToLowerInvariant();
