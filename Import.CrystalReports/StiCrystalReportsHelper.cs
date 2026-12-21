@@ -790,7 +790,8 @@ namespace Import.CrystalReports
                 if ((DataBaseName == null) || (DataBaseName.Length == 0)) DataBaseName = QEDataBaseName;
                 if ((DataBaseName == null) || (DataBaseName.Length == 0)) DataBaseName = ServerName;
                 if ((DataBaseName == null) || (DataBaseName.Length == 0)) DataBaseName = QEServerDescription;
-                if ((DataBaseName == null) || (DataBaseName.Length == 0)) DataBaseName = table.Name;
+                if (string.IsNullOrWhiteSpace(DataBaseName)) DataBaseName = table.Name;
+                if (string.IsNullOrWhiteSpace(DataBaseName)) DataBaseName = "Database";
                 #endregion
 
                 // A DataSet of ADO.NET or a file of field definitions: the application gives the data at run time
@@ -811,7 +812,7 @@ namespace Import.CrystalReports
                                 StringComparison.OrdinalIgnoreCase))
                                 break;
 
-                            databaseName = System.IO.Path.GetFileName(ServerName).Replace('.', '_');
+                            databaseName = GetFileDatabaseName(ServerName, DataBaseName);
                             database = new StiMSAccessDatabase(databaseName, GetAccessConnectionString(
                                 htLogon["Provider"] as string, ServerName, table.LogOnInfo.ConnectionInfo.UserID));
                             break;
@@ -856,7 +857,7 @@ namespace Import.CrystalReports
                                     ServerName,
                                     table.LogOnInfo.ConnectionInfo.UserID,
                                     table.LogOnInfo.ConnectionInfo.Password);
-                                databaseName = System.IO.Path.GetFileName(ServerName).Replace('.', '_');
+                                databaseName = GetFileDatabaseName(ServerName, DataBaseName);
                             }
                             database = new StiOleDbDatabase(databaseName, databaseConnectionString);
                             //DataBaseName = databaseName;
@@ -872,7 +873,7 @@ namespace Import.CrystalReports
                         case "ADO.NET (XML)":
                             // A schema in the file of the DataSet, a file of XML is the data itself
                             var filePath = htLogon["File Path"] as string ?? string.Empty;
-                            databaseName = System.IO.Path.GetFileName(ServerName).Replace('.', '_');
+                            databaseName = GetFileDatabaseName(ServerName, DataBaseName);
                             database = filePath.EndsWith(".xsd", StringComparison.OrdinalIgnoreCase)
                                 ? new StiXmlDatabase(databaseName, filePath, string.Empty)
                                 : new StiXmlDatabase(databaseName, string.Empty, filePath);
@@ -885,7 +886,7 @@ namespace Import.CrystalReports
                             if (htLogon.ContainsKey("Local Schema File")) schemaPath = (string)htLogon["Local Schema File"];
                             if (string.IsNullOrEmpty(dataPath)) dataPath = htLogon["Http(s) XML URL"] as string;
                             if (string.IsNullOrEmpty(schemaPath)) schemaPath = htLogon["Http(s) Schema URL"] as string;
-                            databaseName = System.IO.Path.GetFileName(ServerName).Replace('.', '_');
+                            databaseName = GetFileDatabaseName(ServerName, DataBaseName);
                             database = new StiXmlDatabase(
                                 databaseName,
                                 schemaPath,
@@ -912,7 +913,7 @@ namespace Import.CrystalReports
                             ServerName,
                             table.LogOnInfo.ConnectionInfo.UserID,
                             table.LogOnInfo.ConnectionInfo.Password);
-                        databaseName = System.IO.Path.GetFileName(ServerName).Replace('.', '_');
+                        databaseName = GetFileDatabaseName(ServerName, DataBaseName);
                         database = new StiOleDbDatabase(databaseName, databaseConnectionString);
                         warningList.Add(StiWarning.GetWarningDatabase(databaseName));
                     }

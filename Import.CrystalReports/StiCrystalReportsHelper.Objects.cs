@@ -47,11 +47,10 @@ namespace Import.CrystalReports
     public sealed partial class StiCrystalReportsHelper
     {
         #region Consts.Objects
+        private const char SpecialFieldMarker = '\0';
 
-        /// <summary>
-        /// Marks a special field in the text of a text object; a control character never comes in a report.
-        /// </summary>
-        private const char SpecialFieldMarker = (char)1;
+        // Crystal text may contain control characters that are invalid even as references in XML 1.0.
+        private static readonly Regex InvalidTextCharacter = new Regex(@"[\x00-\x08\x0B\x0C\x0E-\x1F]");
         #endregion
 
         #region Fields.Objects
@@ -413,7 +412,10 @@ namespace Import.CrystalReports
                 text = text.Replace($"{SpecialFieldMarker}{index}{SpecialFieldMarker}", expressions[index]);
             }
 
-            return text;
+            if (string.IsNullOrEmpty(text))
+                return text;
+
+            return InvalidTextCharacter.Replace(text, match => match.Index == text.Length - 1 ? "" : " ");
         }
 
         /// <summary>

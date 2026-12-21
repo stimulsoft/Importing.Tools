@@ -91,6 +91,14 @@ namespace Import.CrystalReports
         #endregion
 
         #region Methods.Data
+        // A text driver can store a directory ending in a slash as its server. An empty database name
+        // produces an empty element name in an XML report, which cannot be loaded back (G1501).
+        private static string GetFileDatabaseName(string serverName, string fallback)
+        {
+            var name = System.IO.Path.GetFileName(serverName);
+            return string.IsNullOrWhiteSpace(name) ? fallback : name.Replace('.', '_');
+        }
+
         private static bool IsSqlServerProvider(string provider)
         {
             return IsProvider(provider, SqlServerProviders);
