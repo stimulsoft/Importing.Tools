@@ -304,7 +304,13 @@ namespace Import.CrystalReports
             var isNumber = expression.Type == typeof(int) || expression.Type == typeof(decimal) ||
                 expression.Type == typeof(double) || expression.Type == typeof(long);
 
-            return isNumber && type == typeof(double) ? $"(double){expression.ToOperand()}" : null;
+            if (!isNumber)
+                return null;
+
+            if (type == typeof(decimal))
+                return $"(decimal){expression.ToOperand()}";
+
+            return type == typeof(double) ? $"(double){expression.ToOperand()}" : null;
         }
 
         /// <summary>

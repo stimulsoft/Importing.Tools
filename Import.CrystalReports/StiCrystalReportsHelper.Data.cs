@@ -1199,7 +1199,8 @@ namespace Import.CrystalReports
                 variable.Description = parameter.PromptText;
 
             var isText = variable.Type == typeof(string) || variable.Type == typeof(StringList);
-            var isNumber = variable.Type == typeof(double) || variable.Type == typeof(DoubleList);
+            var isNumber = variable.Type == typeof(double) || variable.Type == typeof(DoubleList) ||
+                variable.Type == typeof(decimal) || variable.Type == typeof(DecimalList);
             if (!isText && !isNumber)
                 return;
 
@@ -1225,7 +1226,7 @@ namespace Import.CrystalReports
                 variable.DialogInfo.AllowUserValues = parameter.EnableAllowEditingDefaultValue;
             }
 
-            if (variable.Type == typeof(string) || variable.Type == typeof(double))
+            if (variable.Type == typeof(string) || variable.Type == typeof(double) || variable.Type == typeof(decimal))
                 variable.Value = keys[0];
         }
 

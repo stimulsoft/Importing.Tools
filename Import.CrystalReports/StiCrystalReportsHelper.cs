@@ -1323,6 +1323,10 @@ namespace Import.CrystalReports
                     case ParameterValueKind.TimeParameter:
                         variable.Type = typeof(DateTime);
                         break;
+                    case ParameterValueKind.CurrencyParameter:
+                        variable.Type = typeof(decimal);
+                        break;
+
                     case ParameterValueKind.NumberParameter:
                         variable.Type = typeof(double);
                         break;
