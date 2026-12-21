@@ -306,6 +306,7 @@ namespace Import.CrystalReports
                     used.Add(source);
             }
 
+            crossTabDataSource = used.Count == 1 ? used.First() : null;
             if (used.Count == 0)
                 return unused;
 

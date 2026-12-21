@@ -84,9 +84,8 @@ namespace Import.CrystalReports
         public static StiWarning GetWarningCrossTab(string objectName)
         {
             return new StiWarning(
-                string.Format("Cross-tab '{0}': Added empty", objectName),
-                "The runtime of Crystal Reports gives only the position and the frame of a cross-tab, not its rows," +
-                " columns and summaries, so an empty cross-tab marks its place. Please fill it manually.");
+                $"Cross-tab '{objectName}': Configure rows, columns and summaries manually",
+            "The Crystal report model exposes the cross-tab layout and style, but not the field assignments.");
         }
 
         public static StiWarning GetWarningObject(string objectName, string kind)

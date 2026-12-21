@@ -176,6 +176,7 @@
     <Compile Include="StiCrystalChartValue.cs" />
     <Compile Include="StiCrystalTableLinks.cs" />
     <Compile Include="StiCrystalReportsHelper.Charts.cs" />
+    <Compile Include="StiCrystalReportsHelper.CrossTabs.cs" />
     <Compile Include="StiCrystalReportsHelper.Ras.cs" />
     <Compile Include="StiCrystalReportsHelper.SqlExpressions.cs" />
     <Compile Include="StiCrystalReportsHelper.Data.cs" />
