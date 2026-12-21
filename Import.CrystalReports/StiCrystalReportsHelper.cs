@@ -182,7 +182,7 @@ namespace Import.CrystalReports
                 flagTextConversionSorted = true;
                 textConversionRegex = textConversionSorted.Count > 0
                     ? new Regex(string.Join("|", textConversionSorted.Cast<DictionaryEntry>()
-                        .Select(de => Regex.Escape((string)de.Key))), RegexOptions.CultureInvariant)
+                        .Select(de => GetTextFieldPattern((string)de.Key))), RegexOptions.CultureInvariant)
                     : null;
             }
 
@@ -1144,6 +1144,8 @@ namespace Import.CrystalReports
             }
             #endregion
 
+            AddSqlExpressionFields(crystalReport, log);
+
             #region SortFields
             log.OpenNode("Sort Fields");
             var sortFields = new List<string>();
@@ -1380,33 +1382,16 @@ namespace Import.CrystalReports
             groupFields = new ArrayList();
             foreach (Group group in crystalReport.DataDefinition.Groups)
             {
-                DictionaryEntry dicEntry = new DictionaryEntry();
-                if (group != null)
-                {
-                    if (group.ConditionField.Kind == FieldKind.DatabaseField)
-                    {
-                        //string field = FieldNameCorrection(group.ConditionField.FormulaName.Substring(1, group.ConditionField.FormulaName.Length - 2));
-                        string field = group.ConditionField.FormulaName.Substring(1, group.ConditionField.FormulaName.Length - 2);
-                        dicEntry.Key = field;
-                        //dicEntry.Value = "{" + (string)htFieldNameConversion[field] + "}";
-                        dicEntry.Value = null;
-                        groupFields.Add(dicEntry);
-                        continue;
-                    }
-                    else if (group.ConditionField.Kind == FieldKind.FormulaField)
-                    {
-                        string field = group.ConditionField.FormulaName.Substring(1, group.ConditionField.FormulaName.Length - 2);
-                        dicEntry.Key = field;
-                        //dicEntry.Value = "{" + (string)htFieldNameConversion[field] + "}";
-                        dicEntry.Value = null;
-                        groupFields.Add(dicEntry);
-                        continue;
-                    }
-                }
-                dicEntry.Key = null;
-                dicEntry.Value = null;
-                groupFields.Add(dicEntry);
+                var condition = group?.ConditionField;
+                var field = condition?.FormulaName?.Trim('{', '}');
+                var knownField = condition?.Kind == FieldKind.DatabaseField ||
+                    condition?.Kind == FieldKind.FormulaField ||
+                    (condition?.Kind == FieldKind.SQLExpressionField && !string.IsNullOrEmpty(field) &&
+                        htFieldNameConversion.ContainsKey(field));
+
+                groupFields.Add(new DictionaryEntry(knownField ? field : null, null));
             }
+
             groupFieldsCounter = 0;
             #endregion
 
@@ -2115,34 +2100,6 @@ namespace Import.CrystalReports
 				}
 			}
 		}
-
-
-        /// <summary>
-        /// A SQL expression is calculated by the database; {%Name} in the text broke the compilation of the report.
-        /// </summary>
-		private string GetSQLExpressionField(FieldObject obj)
-		{
-            warningList.Add(StiWarning.GetWarningFormula(obj.DataSource.FormulaName,
-                "The SQL expression fields are not supported"));
-            return string.Empty;
-		}
-
-        /// <summary>
-        /// A text object keeps its embedded fields as {name}, so a SQL expression stays there as {%Name}, which the
-        /// interpretation reads as the expression %Name (the lessons of the corpus: {%Str Concatenate}).
-        /// </summary>
-        private string RemoveSQLExpressionFields(string text)
-        {
-            if (string.IsNullOrEmpty(text) || text.IndexOf("{%", StringComparison.Ordinal) < 0)
-                return text;
-
-            return Regex.Replace(text, @"\{%[^{}]*\}", match =>
-            {
-                warningList.Add(StiWarning.GetWarningFormula(match.Value,
-                    "The SQL expression fields are not supported"));
-                return string.Empty;
-            });
-        }
 
 
 		private string GetSummaryField(FieldObject obj, StiComponent component)

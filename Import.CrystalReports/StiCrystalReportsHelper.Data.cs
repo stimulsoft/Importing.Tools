@@ -109,6 +109,8 @@ namespace Import.CrystalReports
             rasLinks = null;
             rasJoins = null;
             rasLinkIndex = 0;
+            sqlProjections.Clear();
+            projectedColumns.Clear();
 
             if (rasClient == null)
                 return;
@@ -593,9 +595,10 @@ namespace Import.CrystalReports
 
             tableSources.Add(source);
 
-            source.SqlCommand = UsesQuotedNames(source)
-                ? $"select * from \"{name}\""
-                : $"select * from [{name}]";
+            var tableName = QuoteSqlName(source, name);
+            source.SqlCommand = sqlProjections.TryGetValue(source, out var projections)
+                ? $"select crs.*, {string.Join(", ", projections)} from {tableName} crs"
+                : $"select * from {tableName}";
         }
 
         /// <summary>
@@ -651,10 +654,12 @@ namespace Import.CrystalReports
             }
 
             var column = columnName != null ? source.Columns[columnName] : null;
-            if (column == null || column is StiCalcDataColumn || string.IsNullOrEmpty(column.NameInSource))
+            // A projected alias is not yet available in the WHERE clause of this SELECT.
+            if (column == null || column is StiCalcDataColumn || projectedColumns.Contains(column) ||
+                string.IsNullOrEmpty(column.NameInSource))
                 return null;
 
-            return UsesQuotedNames(source) ? $"\"{column.NameInSource}\"" : $"[{column.NameInSource}]";
+            return QuoteSqlName(source, column.NameInSource);
         }
 
         private static bool UsesQuotedNames(StiSqlSource source)
