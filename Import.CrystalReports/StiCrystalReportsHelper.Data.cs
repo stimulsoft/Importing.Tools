@@ -754,6 +754,13 @@ namespace Import.CrystalReports
         /// </summary>
         private string FindParameterVariable(string parameter)
         {
+            // A linked subreport parameter may already have given up its variable to the main report (G1427).
+            var name = FindParameterName(parameter);
+            return name != null && linkedParameterSources.TryGetValue(name, out var source) ? source : name;
+        }
+
+        private string FindParameterName(string parameter)
+        {
             var key = "?" + parameter;
             foreach (DictionaryEntry entry in htVariableConversion)
             {
