@@ -61,6 +61,7 @@ namespace Import.CrystalReports
         #region Fields.Objects
         private ReportDocument mainDocument;
         private Dictionary<string, byte[]> renderedPictures;
+        private string pictureSubreport;
         #endregion
 
         #region Methods.Objects
@@ -450,7 +451,7 @@ namespace Import.CrystalReports
         /// the fields of the text are converted. A plain text with braces gets a marker too, its braces are not
         /// fields. Null when the text has neither, or when the paragraphs don't give the text of the engine.
         /// </summary>
-        private static string GetTextWithSpecialFields(TextObject obj, List<string> expressions)
+        private string GetTextWithSpecialFields(TextObject obj, List<string> expressions)
         {
             var rasText = GetRasReportObject(obj) as Ras.ISCRTextObject;
             var paragraphs = rasText?.Paragraphs;

@@ -604,7 +604,11 @@ namespace Import.CrystalReports
             band.SortDirection = GetGroupSortDirection(report, group);
             AddGroupSummarySort(band, report, group);
 
-            var groupOptions = (GetRasObject(group, "RasGroup") as RasData.ISCRGroup)?.Options;
+            var groups = rasDataDefinition?.Groups;
+            if (groups == null || index >= groups.Count)
+                return;
+
+            var groupOptions = groups[index].Options;
             var options = groupOptions as RasData.DateGroupOptions;
             var condition = band.Condition.Value;
             if (condition == null || !condition.StartsWith("{") || !condition.EndsWith("}"))
@@ -943,13 +947,14 @@ namespace Import.CrystalReports
         /// The period of a group by a date as the formulas of Crystal name it, like "monthly"; null for a group
         /// without a period or with a period which the import doesn't support.
         /// </summary>
-        private string GetGroupPeriod(CrystalDecisions.CrystalReports.Engine.Group group)
+        private static string GetGroupPeriod(CrystalDecisions.CrystalReports.Engine.Group group)
         {
-            var options = (GetRasObject(group, "RasGroup") as RasData.ISCRGroup)?.Options as RasData.DateGroupOptions;
-            if (options == null)
+            // Engine exposes the actual group of the summary even if the same date is grouped twice.
+            if (!(group?.GroupOptions is DateTimeGroupOptions options))
                 return null;
 
-            return DatePeriods.FirstOrDefault(p => p.Value == options.DateCondition).Key;
+            var condition = (RasData.CrDateConditionEnum)options.DateTimeCondition;
+            return DatePeriods.FirstOrDefault(p => p.Value == condition).Key;
         }
 
         /// <summary>

@@ -32,7 +32,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
-using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
@@ -79,6 +79,12 @@ namespace Import.CrystalReports
         private Dictionary<string, StiCrystalReference> globalVariables;
         private StiPage formulaPage;
         private List<StiCrystalCustomFunction> customFunctions;
+        private readonly Dictionary<string, RasData.ISCRFormulaField> rasFormulaFields =
+            new Dictionary<string, RasData.ISCRFormulaField>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> areaSuppression =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> sectionSuppression =
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         #endregion
 
         #region Methods.Formulas
@@ -87,6 +93,9 @@ namespace Import.CrystalReports
         /// </summary>
         private void InitFormulas(StiPage page)
         {
+            if (page == stimulReport.Pages[0])
+                customFunctions = null;
+
             formulaPage = page;
             runningTotals = null;
             runningTotalTranslations = null;
@@ -105,10 +114,10 @@ namespace Import.CrystalReports
         /// The custom functions of the report, which the subreports use too. A function in Basic syntax or one
         /// which can't be parsed stays unknown, its calls are not translated.
         /// </summary>
-        private void AddCustomFunctions(ReportDocument report)
+        private void AddCustomFunctions()
         {
             if (customFunctions == null)
-                customFunctions = ReadCustomFunctions(report);
+                customFunctions = ReadCustomFunctions();
 
             foreach (var function in customFunctions)
             {
@@ -116,23 +125,17 @@ namespace Import.CrystalReports
             }
         }
 
-        private List<StiCrystalCustomFunction> ReadCustomFunctions(ReportDocument report)
+        private List<StiCrystalCustomFunction> ReadCustomFunctions()
         {
             var functions = new List<StiCrystalCustomFunction>();
             RasData.CustomFunctions rasFunctions;
             try
             {
-                // Through the members by name: the types of the client document and of its controllers are in
-                // the assemblies which the import doesn't reference
-                const BindingFlags getProperty = BindingFlags.GetProperty | BindingFlags.Public | BindingFlags.Instance;
-                var document = report.GetType().InvokeMember("ReportClientDocument", getProperty, null, report, null);
-                var controller = document.GetType().InvokeMember("CustomFunctionController", getProperty, null,
-                    document, null);
-                rasFunctions = controller.GetType().InvokeMember("GetCustomFunctions", BindingFlags.InvokeMethod, null,
-                    controller, null) as RasData.CustomFunctions;
+                rasFunctions = rasClient?.CustomFunctionController.GetCustomFunctions();
             }
-            catch (Exception)
+            catch (Exception e)
             {
+                warningList.Add(StiWarning.GetWarningFormula("Custom functions", e.Message));
                 return functions;
             }
 
@@ -174,14 +177,73 @@ namespace Import.CrystalReports
         }
 
         /// <summary>
+        /// Engine exposes the same field and section names as RAS. Index one document at a time because a
+        /// subreport can reuse the names of the main report with different formulas and section options.
+        /// </summary>
+        private void SetFormulaMetadata(RasData.ISCRDataDefinition definition)
+        {
+            rasFormulaFields.Clear();
+            areaSuppression.Clear();
+            sectionSuppression.Clear();
+
+            try
+            {
+                var fields = definition?.FormulaFields;
+
+                if (fields != null)
+                {
+                    for (var index = 0; index < fields.Count; index++)
+                    {
+                        if (fields[index] is RasData.ISCRFormulaField field && !string.IsNullOrEmpty(field.Name))
+                            rasFormulaFields[field.Name] = field;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                warningList.Add(StiWarning.GetWarningFormula("Formula fields", e.Message));
+            }
+
+            try
+            {
+                var areas = rasReportDefinition?.Areas;
+                if (areas == null)
+                    return;
+
+                for (var index = 0; index < areas.Count; index++)
+                {
+                    var area = areas[index];
+                    var areaFormula = GetSuppressFormula(area.Format?.ConditionFormulas);
+                    var sections = area.Sections;
+
+                    for (var part = 0; part < sections.Count; part++)
+                    {
+                        var section = sections[part];
+                        var name = section.Name;
+
+                        if (!string.IsNullOrEmpty(name))
+                        {
+                            areaSuppression[name] = areaFormula;
+                            sectionSuppression[name] = GetSuppressFormula(section.Format?.ConditionFormulas);
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                warningList.Add(StiWarning.GetWarningFormula("Section suppression", e.Message));
+            }
+        }
+
+        /// <summary>
         /// True for a formula in Basic syntax: Formula = ..., If ... End If, Dim. The text of such a formula was
         /// parsed as Crystal syntax and failed: 373 formulas in 37 reports of the corpus, G0318 among them.
         /// </summary>
-        private static bool IsBasicFormula(FormulaFieldDefinition formula)
+        private bool IsBasicFormula(FormulaFieldDefinition formula)
         {
             try
             {
-                var rasFormula = GetRasObject(formula, "RasFormulaField") as RasData.ISCRFormulaField;
+                rasFormulaFields.TryGetValue(formula.Name, out var rasFormula);
                 return rasFormula?.Syntax == RasData.CrFormulaSyntaxEnum.crFormulaSyntaxBasic;
             }
             catch (Exception)
@@ -194,14 +256,14 @@ namespace Import.CrystalReports
         /// The option of the formula "Default Values for Nulls" or the option of the report which converts NULL
         /// of the fields to the default values.
         /// </summary>
-        private static bool GetNullsAsDefault(ReportDocument report, FormulaFieldDefinition formula)
+        private bool GetNullsAsDefault(ReportDocument report, FormulaFieldDefinition formula)
         {
             if (ConvertsNullsToDefault(report))
                 return true;
 
             try
             {
-                var rasFormula = GetRasObject(formula, "RasFormulaField") as RasData.ISCRFormulaField;
+                rasFormulaFields.TryGetValue(formula.Name, out var rasFormula);
                 return rasFormula?.FormulaNullTreatment == RasData.CrFormulaNullTreatmentEnum.crTreatNullAsDefaultValue;
             }
             catch (Exception)
@@ -216,15 +278,22 @@ namespace Import.CrystalReports
         /// </summary>
         private static bool ConvertsNullsToDefault(ReportDocument report)
         {
+            if (report == null || StiCrystalVersion.Loaded.Major < StiCrystalVersion.CrystalForVS)
+                return false;
+
             try
             {
-                return report != null && report.ReportOptions.ConvertNullFieldToDefault;
+                return ReadNullOption(report);
             }
             catch (Exception)
             {
                 return false;
             }
         }
+
+        // XI R2 and 2008 do not expose this option. Resolve the 13.x getter only when needed.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ReadNullOption(ReportDocument report) => report.ReportOptions.ConvertNullFieldToDefault;
 
         /// <summary>
         /// Translates all the collected formulas: first the formula fields, then the conditions and the filters.
@@ -561,16 +630,12 @@ namespace Import.CrystalReports
         /// </summary>
         private void ApplySectionSuppress(StiBand band, Section section, Area area)
         {
-            var sectionFormula = GetSuppressFormula(
-                GetPropertyFromHiddenObject(section.SectionFormat, "RasSectionFormat") as Ras.ISCRSectionFormat);
-            var areaFormula = area == null
-                ? null
-                : GetSuppressFormula(
-                    GetPropertyFromHiddenObject(area.AreaFormat, "RasAreaFormat") as Ras.ISCRAreaFormat);
+            sectionSuppression.TryGetValue(section.Name, out var sectionFormula);
+            areaSuppression.TryGetValue(section.Name, out var areaFormula);
 
-            var sectionSuppressed = section.SectionFormat.EnableSuppress && sectionFormula == null;
-            var areaSuppressed = area != null && area.AreaFormat.EnableSuppress && areaFormula == null;
-            if (sectionSuppressed || areaSuppressed)
+            var sectionSuppressed = section.SectionFormat.EnableSuppress;
+            var areaSuppressed = area != null && area.AreaFormat.EnableSuppress;
+            if ((sectionSuppressed && sectionFormula == null) || (areaSuppressed && areaFormula == null))
             {
                 band.Brush = new StiHatchBrush(HatchStyle.BackwardDiagonal, Color.DarkGray, Color.White);
                 band.Enabled = false;
@@ -599,16 +664,6 @@ namespace Import.CrystalReports
             }
 
             return null;
-        }
-
-        private static string GetSuppressFormula(Ras.ISCRSectionFormat format)
-        {
-            return GetSuppressFormula(format?.ConditionFormulas);
-        }
-
-        private static string GetSuppressFormula(Ras.ISCRAreaFormat format)
-        {
-            return GetSuppressFormula(format?.ConditionFormulas);
         }
 
         private static string GetSuppressFormula(Ras.SectionAreaFormatConditionFormulas formulas)
@@ -1010,17 +1065,9 @@ namespace Import.CrystalReports
         }
 
         /// <summary>
-        /// Returns the object of the RAS behind a report object; the property is private in the base class.
-        /// </summary>
-        private static Ras.ISCRReportObject GetRasReportObject(ReportObject obj)
-        {
-            return GetRasObject(obj, "RasReportObject") as Ras.ISCRReportObject;
-        }
-
-        /// <summary>
         /// Reads the formula of the suppression of a report object through the object model of the RAS.
         /// </summary>
-        private static string GetSuppressFormula(ReportObject obj)
+        private string GetSuppressFormula(ReportObject obj)
         {
             var rasObject = GetRasReportObject(obj);
             var formulas = rasObject?.Format?.ConditionFormulas;

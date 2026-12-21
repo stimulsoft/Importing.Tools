@@ -37,8 +37,6 @@ using System.Data;
 using Stimulsoft.Report;
 using Stimulsoft.Report.Components;
 using Stimulsoft.Base;
-using CrystalDecisions.CrystalReports.Engine;
-using CrystalDecisions.Shared;
 using System.Globalization;
 
 namespace Import.CrystalReports
@@ -355,48 +353,46 @@ namespace Import.CrystalReports
 
                 CultureInfo.CurrentCulture = new CultureInfo("en-US");
 
-                log.OpenLog("Initialize ...");
-                Application.DoEvents();
-                ReportDocument crystalReport = new ReportDocument();
-
-                log.CurrentNode.Text += "OK";
-                log.CloseLog();
                 log.OpenLog("Open CrystalReports template file ...");
                 Application.DoEvents();
-                crystalReport.Load(tbCrystalReportFile.Text);
 
-                log.CurrentNode.Text += "OK";
-                log.CloseLog();
-                log.OpenLog("Converting ...");
-                Application.DoEvents();
+                using (var crystalReport = StiCrystalReportsHelper.OpenReport(tbCrystalReportFile.Text))
+                using (var tree = new TreeView())
+                {
+                    log.CurrentNode.Text += "OK";
+                    log.CloseLog();
+                    log.OpenLog("Converting ...");
+                    Application.DoEvents();
 
-                StiCrystalReportsHelper convertor = new StiCrystalReportsHelper();
-                TreeView tv = new TreeView();
-                StiTreeViewLog log2 = new StiTreeViewLog(tv);
-                StiReport stimulReport = convertor.Convert(crystalReport, log2, checkBoxUsePrimitives.Checked);
+                    var converter = new StiCrystalReportsHelper();
+                    var details = new StiTreeViewLog(tree);
 
-                log.CurrentNode.Text += "OK";
-                log.CloseLog();
-                log.OpenLog("Save Stimulsoft Reports template file ...");
-                Application.DoEvents();
-                stimulReport.Save(tbStimulReportFile.Text);
+                    using (var report = converter.Convert(crystalReport, details, checkBoxUsePrimitives.Checked))
+                    {
+                        log.CurrentNode.Text += converter.IsPartial ? "Partial" : "OK";
+                        log.CloseLog();
+                        log.OpenLog("Save Stimulsoft Reports template file ...");
+                        Application.DoEvents();
+                        report.Save(tbStimulReportFile.Text);
+                        log.CurrentNode.Text += "OK";
+                        log.CloseLog();
 
-                log.CurrentNode.Text += "OK";
+                        var node = tree.Nodes[0];
+                        node.Remove();
+                        node.Text = "Report template info";
+                        treeViewLog.Nodes.Add(node);
 
-                //log.OpenLog("Report template info");
-                TreeNode tn = tv.Nodes[0];
-                tv.Nodes.RemoveAt(0);
-                tn.Text = "Report template info";
-                treeViewLog.Nodes.Add(tn);
-                //log.CloseLog();
+                        MessageBox.Show(converter.IsPartial
+                            ? "A partial report was saved. See the conversion warnings."
+                            : "Conversion complete!");
 
-                MessageBox.Show("Conversion complete!");
-
-                #if Test
-                stimulReport.Design();
-                #endif
-			}
-		}
+#if Test
+                        report.Design();
+#endif
+                    }
+                }
+            }
+        }
 
         private void Form1_FormClosed(object sender, FormClosedEventArgs e)
         {

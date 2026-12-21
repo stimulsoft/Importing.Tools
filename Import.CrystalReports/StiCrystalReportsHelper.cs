@@ -50,8 +50,7 @@ using Import.CrystalReports.Formulas;
 using System.Runtime.ExceptionServices;
 using Regex = System.Text.RegularExpressions.Regex;
 using RegexOptions = System.Text.RegularExpressions.RegexOptions;
-//using CrystalDecisions.ReportAppServer.ReportDefModel;
-
+using Ras = CrystalDecisions.ReportAppServer.ReportDefModel;
 
 namespace Import.CrystalReports
 {
@@ -400,6 +399,8 @@ namespace Import.CrystalReports
             stimulReport.MetaTags.Add("InternalVersion", internalVersion);
 			try
             {
+                InitRasClient(crystalReport);
+
                 #region Report Parameters
                 log.OpenNode("Report Parameters");
 
@@ -450,6 +451,12 @@ namespace Import.CrystalReports
             catch (Exception ex) when (CanContinue(ex))
             {
                 RecordFailure("Report", ex);
+            }
+            finally
+            {
+                ReleaseRasPage();
+                rasClient = null;
+                mainDocument = null;
             }
 
             #region Postprocess report
@@ -557,8 +564,11 @@ namespace Import.CrystalReports
 
         private void AddPage(StiPage page, ReportDocument crystalReport, bool isSubReport, IStiTreeLog log)
         {
+            pictureSubreport = isSubReport ? crystalReport.Name : null;
+            InitRasPage();
             InitFormulas(page);
-            AddCustomFunctions(isSubReport ? mainDocument : crystalReport);
+            SetFormulaMetadata(rasDataDefinition);
+            AddCustomFunctions();
             InitCharts();
 
             #region Page Parameters
@@ -1742,13 +1752,9 @@ namespace Import.CrystalReports
             switch (area.Kind)
             {
                 case AreaSectionKind.GroupHeader:
-                    var header = master as StiGroupHeaderBand;
-                    var groupFormat = format as GroupAreaFormat;
-                    if (header != null && groupFormat != null)
-                    {
-                        header.PrintOnAllPages |= groupFormat.EnableRepeatGroupHeader;
-                        header.KeepGroupTogether |= groupFormat.EnableKeepGroupTogether;
-                    }
+                    if (StiCrystalVersion.Loaded.Major >= StiCrystalVersion.Crystal2008 &&
+                        master is StiGroupHeaderBand header)
+                        ApplyGroupFormat(header, format);
 
                     if (isFirst && format.EnableNewPageBefore)
                         SetNewPageBefore(master);
@@ -1772,6 +1778,17 @@ namespace Import.CrystalReports
                         SetNewPageBefore(master);
 
                     break;
+            }
+        }
+
+        // GroupAreaFormat is absent in XI R2. Keep the type out of the caller's JIT compilation.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ApplyGroupFormat(StiGroupHeaderBand header, AreaFormat format)
+        {
+            if (format is GroupAreaFormat groupFormat)
+            {
+                header.PrintOnAllPages |= groupFormat.EnableRepeatGroupHeader;
+                header.KeepGroupTogether |= groupFormat.EnableKeepGroupTogether;
             }
         }
 
@@ -1814,8 +1831,7 @@ namespace Import.CrystalReports
 
         private int GetSectionCode(Section section)
         {
-            var code = GetPropertyFromHiddenObject(section, "RasSection.SectionCode");
-            return code != null ? (int)code : -1;
+            return GetRasSection(section)?.SectionCode ?? -1;
         }
 
         private bool CheckNextSectionIsSecondPart(int sectionIndex, ReportDocument crystalReport)

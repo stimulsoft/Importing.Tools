@@ -99,14 +99,16 @@
       <HintPath>libs\CrystalDecisions.Shared.dll</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="CrystalDecisions.Web, Version=13.0.2000.0, Culture=neutral, PublicKeyToken=692fbea5521e1304, processorArchitecture=MSIL">
+    <Reference Include="CrystalDecisions.ReportAppServer.ClientDoc">
       <SpecificVersion>False</SpecificVersion>
-      <HintPath>libs\CrystalDecisions.Web.dll</HintPath>
+      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <HintPath>libs\CrystalDecisions.ReportAppServer.ClientDoc.dll</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="CrystalDecisions.Windows.Forms, Version=13.0.2000.0, Culture=neutral, PublicKeyToken=692fbea5521e1304, processorArchitecture=MSIL">
+    <Reference Include="CrystalDecisions.ReportAppServer.Controllers">
       <SpecificVersion>False</SpecificVersion>
-      <HintPath>libs\CrystalDecisions.Windows.Forms.dll</HintPath>
+      <EmbedInteropTypes>False</EmbedInteropTypes>
+      <HintPath>libs\CrystalDecisions.ReportAppServer.Controllers.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="Microsoft.CSharp" />
@@ -174,6 +176,7 @@
     <Compile Include="StiCrystalChartValue.cs" />
     <Compile Include="StiCrystalTableLinks.cs" />
     <Compile Include="StiCrystalReportsHelper.Charts.cs" />
+    <Compile Include="StiCrystalReportsHelper.Ras.cs" />
     <Compile Include="StiCrystalReportsHelper.Data.cs" />
     <Compile Include="StiCrystalReportsHelper.Formats.cs" />
     <Compile Include="StiCrystalReportsHelper.RunningTotals.cs" />
@@ -181,6 +184,7 @@
     <Compile Include="StiCrystalReportsHelper.Names.cs" />
     <Compile Include="StiCrystalNameTable.cs" />
     <Compile Include="StiCrystalReportsHelper.Objects.cs" />
+    <Compile Include="Runtime\StiCrystalVersion.cs" />
     <Compile Include="IStiTreeLog.cs" />
     <Compile Include="MainForm.cs">
       <SubType>Form</SubType>
