@@ -38,7 +38,7 @@ namespace Import.CrystalReports.Formulas
     /// assignments (Formula = ..., x = ...), If ... Then ... ElseIf ... Else ... End If in a block or in one line,
     /// Select Case with Case Is, Case a To b and Case Else. The expressions are the expressions of Crystal syntax;
     /// a string is in double quotes, the comments and the ends of lines are dropped by the lexer. The statements are
-    /// turned into one expression by StiCrystalBasicLowering. Loops, arrays and own functions are not supported.
+    /// turned into one expression by StiCrystalBasicLowering. Loops and arrays are not supported.
     /// </summary>
     public partial class StiCrystalParser
     {
@@ -48,6 +48,7 @@ namespace Import.CrystalReports.Formulas
         private static readonly Dictionary<string, string> BasicTypes = new Dictionary<string, string>
         {
             { "number", "numbervar" },
+            { "double", "numbervar" },
             { "currency", "currencyvar" },
             { "string", "stringvar" },
             { "boolean", "booleanvar" },
@@ -138,6 +139,9 @@ namespace Import.CrystalReports.Formulas
             if (Current.IsWord("redim"))
                 throw new StiCrystalFormulaException("The arrays of Basic are not supported", position);
 
+            if (Current.IsWord("exit") && tokens[index + 1].IsWord("function"))
+                throw new StiCrystalFormulaException("Exit Function is not supported", position);
+
             if (BasicLoops.Any(Current.IsWord))
                 throw new StiCrystalFormulaException("The loops of Basic are not supported", position);
 
@@ -157,8 +161,8 @@ namespace Import.CrystalReports.Formulas
         }
 
         /// <summary>
-        /// Dim a As Number, b As String = "x"; Dim c, d As Number gives the type to both; Dim a() As String is an
-        /// array. Dim is a local variable.
+        /// Each As clause applies only to its own declaration. A local without an explicit type gets its
+        /// value and type from the first assignment. Reading it earlier is rejected during lowering.
         /// </summary>
         private StiCrystalNode ParseBasicDeclaration()
         {
@@ -169,7 +173,6 @@ namespace Import.CrystalReports.Formulas
 
             index++;
             var declarations = new List<StiCrystalNode>();
-            var untyped = new List<StiCrystalNode>();
             while (true)
             {
                 var name = Current.Text;
@@ -188,7 +191,6 @@ namespace Import.CrystalReports.Formulas
                     node.IsArrayVariable = true;
                 }
 
-                untyped.Add(node);
                 declarations.Add(node);
 
                 if (Current.IsWord("as"))
@@ -200,12 +202,14 @@ namespace Import.CrystalReports.Formulas
                         throw new StiCrystalFormulaException("The type of the variable expected", Current.Position);
 
                     index++;
-                    foreach (var declaration in untyped)
-                    {
-                        declaration.VariableType = type;
-                    }
+                    node.VariableType = type;
 
-                    untyped.Clear();
+                    if (Current.IsWord("range"))
+                        throw new StiCrystalFormulaException("Range variables are not supported", Current.Position);
+                }
+                else if (scope != "local")
+                {
+                    throw new StiCrystalFormulaException("The type of the variable expected", Current.Position);
                 }
 
                 if (Current.IsOperator("="))
@@ -219,9 +223,6 @@ namespace Import.CrystalReports.Formulas
 
                 index++;
             }
-
-            if (untyped.Count > 0)
-                throw new StiCrystalFormulaException("The type of the variable expected", Current.Position);
 
             return declarations.Count == 1
                 ? declarations[0]

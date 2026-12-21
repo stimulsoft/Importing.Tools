@@ -43,11 +43,9 @@ namespace Import.CrystalReports.Formulas
     /// </summary>
     public class StiCrystalBasicLowering
     {
-        #region Consts
-        private const string FormulaName = "formula";
-        #endregion
-
         #region Fields
+        private readonly string resultName;
+        private readonly IEnumerable<StiCrystalNode> parameters;
         private readonly List<StiCrystalNode> declarations = new List<StiCrystalNode>();
         private readonly HashSet<string> globals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         #endregion
@@ -61,10 +59,18 @@ namespace Import.CrystalReports.Formulas
         {
             var values = new Dictionary<string, StiCrystalNode>(StringComparer.OrdinalIgnoreCase);
             var effects = new List<StiCrystalNode>();
+
+            // If a branch changes a parameter, the other branch keeps its original argument.
+            foreach (var parameter in parameters)
+            {
+                values[parameter.Text] = new StiCrystalNode(StiCrystalNodeKind.Identifier, parameter.Text,
+                    parameter.Position);
+            }
+
             LowerStatement(block, values, effects);
 
             StiCrystalNode result;
-            if (!values.TryGetValue(FormulaName, out result) || result == null)
+            if (!values.TryGetValue(resultName, out result) || result == null)
             {
                 if (declarations.Count == 0 && effects.Count == 0)
                     return new StiCrystalNode(StiCrystalNodeKind.Sequence, null, block.Position);
@@ -241,8 +247,25 @@ namespace Import.CrystalReports.Formulas
                     return value;
                 }
 
-                if (string.Equals(node.Text, FormulaName, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(node.Text, resultName, StringComparison.OrdinalIgnoreCase))
                     throw new StiCrystalFormulaException("The formula has no value yet", node.Position);
+            }
+
+            // The right side of "In Array(...)" can use the regular Crystal literal-list comparison.
+            if (node.Kind == StiCrystalNodeKind.Binary && node.Text == "in")
+            {
+                var list = node.Children[1];
+
+                if (list.Kind == StiCrystalNodeKind.Call &&
+                    string.Equals(list.Text, "array", StringComparison.OrdinalIgnoreCase) &&
+                    list.Children.All(item => item.Kind == StiCrystalNodeKind.String ||
+                        item.Kind == StiCrystalNodeKind.Number))
+                {
+                    var items = new StiCrystalNode(StiCrystalNodeKind.Array, null, list.Position,
+                        list.Children.ToArray());
+                    return new StiCrystalNode(node.Kind, node.Text, node.Position,
+                        Substitute(node.Children[0], values), items);
+                }
             }
 
             if (node.Kind == StiCrystalNodeKind.Call && values.ContainsKey(node.Text))
@@ -294,5 +317,15 @@ namespace Import.CrystalReports.Formulas
             }
         }
         #endregion
+
+        public StiCrystalBasicLowering() : this("formula", Enumerable.Empty<StiCrystalNode>())
+        {
+        }
+
+        internal StiCrystalBasicLowering(string resultName, IEnumerable<StiCrystalNode> parameters)
+        {
+            this.resultName = resultName;
+            this.parameters = parameters;
+        }
     }
 }

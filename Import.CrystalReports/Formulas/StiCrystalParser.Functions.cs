@@ -33,8 +33,7 @@ using System.Linq;
 namespace Import.CrystalReports.Formulas
 {
     /// <summary>
-    /// The custom functions of a report in Crystal syntax: Function ([Optional] TypeVar [Array | Range] name
-    /// [:= default], ...) and the body.
+    /// Parses the parameters and body of custom functions in Crystal and Basic syntax.
     /// </summary>
     public partial class StiCrystalParser
     {
@@ -61,6 +60,94 @@ namespace Import.CrystalReports.Formulas
                 throw new StiCrystalFormulaException($"Unexpected '{parser.Current.Text}'", parser.Current.Position);
 
             return new StiCrystalCustomFunction(name, parameters, body);
+        }
+
+        /// <summary>
+        /// In Basic the function name is the return variable. Keep its references separate from identifiers
+        /// in the caller and use the same local assignment and branch rules as in a Basic formula.
+        /// </summary>
+        public static StiCrystalCustomFunction ParseBasicFunction(string name, string text)
+        {
+            var parser = new StiCrystalParser(new StiCrystalLexer(text, isBasic: true).Tokenize());
+            parser.SkipBasicSeparators();
+            parser.ExpectWord("function");
+            parser.ExpectWord(name);
+
+            var parameters = new List<StiCrystalNode>();
+
+            if (parser.Current.Type == StiCrystalTokenType.LeftParenthesis)
+            {
+                parser.index++;
+
+                while (parser.Current.Type != StiCrystalTokenType.RightParenthesis)
+                {
+                    parameters.Add(parser.ParseBasicFunctionParameter());
+
+                    if (parser.Current.Type != StiCrystalTokenType.Comma)
+                        break;
+
+                    parser.index++;
+                }
+
+                parser.Expect(StiCrystalTokenType.RightParenthesis);
+            }
+
+            if (parser.Current.IsWord("as"))
+                parser.ParseBasicFunctionType();
+
+            var block = parser.ParseBasicBlock("end");
+            parser.ExpectWord("end");
+            parser.ExpectWord("function");
+            parser.SkipBasicSeparators();
+            parser.Expect(StiCrystalTokenType.End);
+
+            var body = new StiCrystalBasicLowering(name, parameters).Lower(block);
+            if (body.Kind == StiCrystalNodeKind.Sequence && body.Children.Count == 0)
+                throw new StiCrystalFormulaException("The function has no return value", block.Position);
+
+            return new StiCrystalCustomFunction(name, parameters, body);
+        }
+
+        private StiCrystalNode ParseBasicFunctionParameter()
+        {
+            var optional = Current.IsWord("optional");
+            if (optional)
+                index++;
+
+            var parameter = new StiCrystalNode(StiCrystalNodeKind.Declare, Current.Text, Current.Position)
+            {
+                Scope = "local"
+            };
+            Expect(StiCrystalTokenType.Identifier);
+
+            if (Current.Type == StiCrystalTokenType.LeftParenthesis)
+                throw new StiCrystalFormulaException("Array parameters are not supported", Current.Position);
+
+            parameter.VariableType = ParseBasicFunctionType();
+
+            if (optional)
+            {
+                ExpectOperator("=");
+                parameter.Add(ParseImp());
+            }
+
+            return parameter;
+        }
+
+        private string ParseBasicFunctionType()
+        {
+            ExpectWord("as");
+
+            if (Current.Type != StiCrystalTokenType.Identifier ||
+                !BasicTypes.TryGetValue(Current.Text.ToLowerInvariant(), out var type))
+                throw new StiCrystalFormulaException("A scalar type expected", Current.Position);
+
+            index++;
+
+            if (Current.IsWord("range"))
+                throw new StiCrystalFormulaException("Range types are not supported in Basic", Current.Position);
+
+            return type;
         }
 
         private StiCrystalNode ParseFunctionParameter()

@@ -111,8 +111,7 @@ namespace Import.CrystalReports
         }
 
         /// <summary>
-        /// The custom functions of the report, which the subreports use too. A function in Basic syntax or one
-        /// which can't be parsed stays unknown, its calls are not translated.
+        /// The main report and all its subreports share the custom functions.
         /// </summary>
         private void AddCustomFunctions()
         {
@@ -145,12 +144,12 @@ namespace Import.CrystalReports
             for (var index = 0; index < rasFunctions.Count; index++)
             {
                 var function = rasFunctions[index];
-                if (function.Syntax == RasData.CrFormulaSyntaxEnum.crFormulaSyntaxBasic)
-                    continue;
-
                 try
                 {
-                    functions.Add(StiCrystalParser.ParseFunction(function.Name, function.Text));
+                    var basic = function.Syntax == RasData.CrFormulaSyntaxEnum.crFormulaSyntaxBasic;
+                    functions.Add(basic
+                        ? StiCrystalParser.ParseBasicFunction(function.Name, function.Text)
+                        : StiCrystalParser.ParseFunction(function.Name, function.Text));
                 }
                 catch (StiCrystalFormulaException e)
                 {
