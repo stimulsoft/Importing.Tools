@@ -34,7 +34,6 @@ using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Printing;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -273,109 +272,27 @@ namespace Import.CrystalReports
             return stringList;
         }
 
-        private Color GetBackgroundColorFromBorder(Border border)
+        private Color GetBackgroundColorFromBorder(ReportObject obj)
         {
-            Color color = border.BackgroundColor;
-
-            object obj1 = GetPropertyFromHiddenObject(border, "RasBorder.BackgroundColor");
-            if (obj1 != null)
-            {
-                uint backColor = (uint)obj1;
-                backColor = backColor ^ 0xFF000000;
-                color = Color.FromArgb((int)backColor);
-            }
-            return color;
+            var color = GetRasReportObject(obj)?.Border?.BackgroundColor;
+            return color.HasValue
+                ? Color.FromArgb(unchecked((int)(color.Value ^ 0xff000000)))
+                : obj.Border.BackgroundColor;
         }
 
-        private float GetTextRotationAngle(ReportObject obj, string section)
+        private float GetTextRotationAngle(ReportObject obj)
         {
-            CrTextRotationAngleEnum rotationAngle = CrTextRotationAngleEnum.crRotationAngleRotate0;
-            object objj = GetPropertyFromHiddenComObject(obj, section + ".Format.TextRotationAngle");
-            if (objj != null)
+            switch (GetRasReportObject(obj)?.Format?.TextRotationAngle)
             {
-                rotationAngle = (CrTextRotationAngleEnum)objj;
-            }
+                case Ras.CrTextRotationAngleEnum.crRotationAngleRotate90:
+                    return 90;
 
-            float angle = 0;
-            switch (rotationAngle)
-            {
-                case CrTextRotationAngleEnum.crRotationAngleRotate90:
-                    angle = 90;
-                    break;
-
-                case CrTextRotationAngleEnum.crRotationAngleRotate270:
-                    angle = 270;
-                    break;
+                case Ras.CrTextRotationAngleEnum.crRotationAngleRotate270:
+                    return 270;
 
                 default:
-                    angle = 0;
-                    break;
+                    return 0;
             }
-            return angle;
-        }
-        #endregion
-
-        #region Get hidden properties
-        private static object GetPropertyFromHiddenObject(object parentObj, string property)
-        {
-            if (parentObj == null) return null;
-            string main = property;
-            string subs = null;
-            int posDot = property.IndexOf('.');
-            if (posDot != -1)
-            {
-                main = property.Substring(0, posDot);
-                subs = property.Substring(posDot + 1);
-            }
-
-            object obj = null;
-            Type typeFormat1 = parentObj.GetType();
-            System.Reflection.PropertyInfo infoFormat1 = typeFormat1.GetProperty(main, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            if (infoFormat1 != null)
-            {
-                obj = infoFormat1.GetValue(parentObj, null);  //get object
-            }
-
-            if (subs != null)
-            {
-                return GetPropertyFromHiddenObject(obj, subs);
-            }
-            return obj;
-        }
-
-        private static object GetPropertyFromHiddenComObject(object parentObj, string property)
-        {
-            if (parentObj == null) return null;
-            string main = property;
-            string subs = null;
-            int posDot = property.IndexOf('.');
-            if (posDot != -1)
-            {
-                main = property.Substring(0, posDot);
-                subs = property.Substring(posDot + 1);
-            }
-
-            object obj = null;
-            try
-            {
-                obj = parentObj.GetType().InvokeMember(
-                    main,
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance |
-                     BindingFlags.IgnoreCase | BindingFlags.GetProperty | BindingFlags.GetField,
-                    null,
-                    parentObj,
-                    null);
-            }
-            catch
-            {
-                obj = null;
-            }
-
-            if (subs != null)
-            {
-                return GetPropertyFromHiddenComObject(obj, subs);
-            }
-            return obj;
         }
         #endregion
 
@@ -2405,7 +2322,7 @@ namespace Import.CrystalReports
 
             subReport.Border = ConvertBorder(obj.Border);
             //subReport.Brush = new StiSolidBrush(obj.Border.BackgroundColor);
-            subReport.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj.Border));
+            subReport.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj));
 
             ConvertProperties(subReport, obj);
             if (pageIndex != 0)
@@ -2448,14 +2365,14 @@ namespace Import.CrystalReports
 
             text.TextBrush = new StiSolidBrush(obj.Color);
             //text.Brush = new StiSolidBrush(obj.Border.BackgroundColor);
-            text.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj.Border));
+            text.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj));
             text.HorAlignment = ConvertTextAligment(obj.ObjectFormat.HorizontalAlignment);
 
             //text.WordWrap = obj.ObjectFormat.EnableCanGrow;   //??? only in old versions?
             text.CanGrow = obj.ObjectFormat.EnableCanGrow;
             text.WordWrap = text.CanGrow || !IsSingleWord(text.Text.Value);
 
-            text.Angle = GetTextRotationAngle(obj, "RasTextObject");
+            text.Angle = GetTextRotationAngle(obj);
 
             return text;
         }
@@ -2475,16 +2392,10 @@ namespace Import.CrystalReports
 		private StiComponent ImportFieldObject(ReportObject o)
 		{
 			FieldObject obj = o as FieldObject;
-            CrTextFormatEnum textFormat = CrTextFormatEnum.crTextFormatStandardText;
+            var field = GetRasReportObject(obj) as Ras.ISCRFieldObject;
             StiComponent component = null;
 
-            object objj = GetPropertyFromHiddenObject(obj.FieldFormat, "RasFieldFormat.StringFormat.TextFormat");
-            if (objj != null)
-            {
-                textFormat = (CrTextFormatEnum)objj;
-            }
-
-            if (textFormat == CrTextFormatEnum.crTextFormatRTFText)
+            if (field?.FieldFormat?.StringFormat?.TextFormat == Ras.CrTextFormatEnum.crTextFormatRTFText)
             {
                 StiRichText text = new StiRichText();
                 text.Border = ConvertBorder(obj.Border);
@@ -2505,11 +2416,11 @@ namespace Import.CrystalReports
 
                 text.TextBrush = new StiSolidBrush(obj.Color);
                 //text.Brush = new StiSolidBrush(obj.Border.BackgroundColor);
-                text.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj.Border)); 
+                text.Brush = new StiSolidBrush(GetBackgroundColorFromBorder(obj));
                 text.HorAlignment = ConvertTextAligment(obj.ObjectFormat.HorizontalAlignment);
                 text.WordWrap = obj.ObjectFormat.EnableCanGrow;
 
-                text.Angle = GetTextRotationAngle(obj, "RasFieldObject");
+                text.Angle = GetTextRotationAngle(obj);
 
                 text.Text = TypeField(obj, text);
                 ApplyFieldFormat(text, obj);
@@ -2593,19 +2504,9 @@ namespace Import.CrystalReports
             BoxObject obj = o as BoxObject;
 
             #region Get round value
-            int valueCornerEllipseHeight = 0;
-            int valueCornerEllipseWidth = 0;
-
-            object obj1 = GetPropertyFromHiddenComObject(obj, "RasBoxObject.CornerEllipseHeight");
-            if (obj1 != null)
-            {
-                valueCornerEllipseHeight = (int)obj1;
-            }
-            object obj2 = GetPropertyFromHiddenComObject(obj, "RasBoxObject.CornerEllipseWidth");
-            if (obj2 != null)
-            {
-                valueCornerEllipseWidth = (int)obj2;
-            }
+            var box = GetRasReportObject(obj) as Ras.ISCRBoxObject;
+            var valueCornerEllipseHeight = box?.CornerEllipseHeight ?? 0;
+            var valueCornerEllipseWidth = box?.CornerEllipseWidth ?? 0;
 
             float roundValue = ((valueCornerEllipseWidth + valueCornerEllipseHeight) / 2f) * unit / (float)(obj.Width > obj.Height ? obj.Height : obj.Width);
             roundValue = Math.Min(roundValue, 0.49f);
