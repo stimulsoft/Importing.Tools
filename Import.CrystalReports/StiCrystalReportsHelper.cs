@@ -100,7 +100,6 @@ namespace Import.CrystalReports
         private ArrayList textConversionSorted = null;
         private bool flagTextConversionSorted = false;
         private Regex textConversionRegex;
-        private string[] sortFields = null;
         private ArrayList groupFields = null;
         private int groupFieldsCounter = 0;
         private ArrayList summaryFieldsList = null;
@@ -1147,16 +1146,23 @@ namespace Import.CrystalReports
 
             #region SortFields
             log.OpenNode("Sort Fields");
-            ArrayList sortFieldsArray = new ArrayList();
+            var sortFields = new List<string>();
+
             foreach (SortField field in crystalReport.DataDefinition.SortFields)
             {
                 string fieldNameCR = field.Field.FormulaName.Substring(1, field.Field.FormulaName.Length - 2);
                 string fieldNameSR = (string)htFieldNameConversion[fieldNameCR];
                 if (fieldNameSR != null)
                 {
-                    string[] parts = fieldNameSR.Split(new char[] { '.' });
+                    var parts = fieldNameSR.Split('.');
                     if (parts.Length > 1)
                     {
+                        if (mainDataSource != null && parts[0] != mainDataSource.Name)
+                        {
+                            WarnLink(fieldNameCR, $"The sort field is not reachable from {mainDataSource.Name}");
+                            continue;
+                        }
+
                         for (int indexPart = 0; indexPart < parts.Length - 1; indexPart++)
                         {
                             foreach (StiDataRelation relation in stimulReport.Dictionary.Relations)
@@ -1177,19 +1183,12 @@ namespace Import.CrystalReports
                     parts[0] = sortDirection;
                     for (int indexPart = 0; indexPart < parts.Length; indexPart++)
                     {
-                        sortFieldsArray.Add(parts[indexPart]);
+                        sortFields.Add(parts[indexPart]);
                     }
                 }
                 log.WriteNode("Sort Field: ", fieldNameCR);
             }
-            if (sortFieldsArray.Count > 0)
-            {
-                sortFields = new string[sortFieldsArray.Count];
-                for (int indexField = 0; indexField < sortFieldsArray.Count; indexField++)
-                {
-                    sortFields[indexField] = (string)sortFieldsArray[indexField];
-                }
-            }
+
             log.CloseNode();
             #endregion
 
@@ -1425,7 +1424,7 @@ namespace Import.CrystalReports
             summaryFieldsList = new ArrayList();
 
             log.OpenNode("Bands");
-            AddBands(page, crystalReport, mainDataSource, log);
+            AddBands(page, crystalReport, mainDataSource, sortFields.ToArray(), log);
             log.CloseNode();
 
             resolver.MainDataBand = page.Components.OfType<StiDataBand>().FirstOrDefault()?.Name;
@@ -1453,7 +1452,8 @@ namespace Import.CrystalReports
 
         }
 
-        private void AddBands(StiPage page, ReportDocument crystalReport, StiDataSource mainDataSource, IStiTreeLog log)
+        private void AddBands(StiPage page, ReportDocument crystalReport, StiDataSource mainDataSource,
+            string[] sortFields, IStiTreeLog log)
 		{
 			double bandPosition = 0;
             var hasRecordSelection = false;
@@ -1467,7 +1467,7 @@ namespace Import.CrystalReports
 				{
                     if (band is StiGroupHeaderBand || band is StiGroupFooterBand)
                     {
-                        int subGroupIndex = GetSubSectionIndex(section, true);
+                        int subGroupIndex = GetSubSectionIndex(section, group: true);
                         bool nextSect = CheckNextSectionIsSecondPart(sectionIndex, crystalReport) || subSectionIndex > 0;
                         band.Name = CheckComponentsNames(string.Format("{0}{1}{2}", band.Name, subGroupIndex + 1, nextSect ? "" + (char)((int)'a' + subSectionIndex) : ""));
                     }
@@ -1526,7 +1526,7 @@ namespace Import.CrystalReports
                             if (band is StiGroupHeaderBand)
                             {
                                 #region Set condition
-                                int conditionIndex = GetSubSectionIndex(section, true);
+                                int conditionIndex = GetSubSectionIndex(section, group: true);
                                 if (conditionIndex < groupFields.Count)
                                 {
                                     StiGroupHeaderBand groupHeaderBand = band as StiGroupHeaderBand;
