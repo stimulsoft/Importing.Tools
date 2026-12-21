@@ -1899,7 +1899,33 @@ namespace Import.CrystalReports
 		{
             try
             {
-                switch (obj.DataSource.Kind)
+                var source = obj.DataSource;
+                if (source == null)
+                {
+                    // Engine returns null for percentiles and hierarchical summaries, even with a valid RAS object.
+                    var field = GetRasReportObject(obj) as Ras.ISCRFieldObject;
+                    var name = field?.DataSource ?? field?.DataSourceName ?? obj.Name;
+                    if (component is StiText text && !string.IsNullOrEmpty(name) &&
+                        Regex.IsMatch(name, @"^(?:NthLargest|NthSmallest|WeightedAverage)\s*\(",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                    {
+                        // Only RAS retains the rank or weight. Group bands are known after all sections.
+                        var place = obj.Name;
+                        pendingTranslations.Add(() =>
+                        {
+                            var expression = TranslateFormula(name, place);
+                            if (expression != null)
+                                text.Text = "{" + expression.Code + "}";
+                        });
+                        return string.Empty;
+                    }
+
+                    warningList.Add(new StiWarning($"Field '{obj.Name}': unsupported expression '{name}'",
+                        "The field keeps its position and formatting. Set its expression manually."));
+                    return string.Empty;
+                }
+
+                switch (source.Kind)
                 {
                     case FieldKind.DatabaseField:
                         {
@@ -1923,7 +1949,7 @@ namespace Import.CrystalReports
                         }
                     case FieldKind.SpecialVarField:
                         {
-                            return GetSpecialVarField(obj.DataSource.FormulaName,
+                            return GetSpecialVarField(source.FormulaName,
                                 obj.FieldFormat.TimeFormat.SecondFormat == SecondFormat.NumericSecond);
                         }
                     case FieldKind.SQLExpressionField:

@@ -310,7 +310,7 @@ namespace Import.CrystalReports
         private static void ApplyDateFormat(StiText text, ReportObject obj, string pattern)
         {
             var field = obj as FieldObject;
-            var date = field?.DataSource.Kind == FieldKind.SpecialVarField
+            var date = field?.DataSource?.Kind == FieldKind.SpecialVarField
                 ? GetSpecialDate(field.DataSource.FormulaName)
                 : null;
 
@@ -347,7 +347,7 @@ namespace Import.CrystalReports
         private static bool IsDateGroupName(ReportObject obj)
         {
             var field = obj as FieldObject;
-            return field?.DataSource.Kind == FieldKind.GroupNameField &&
+            return field?.DataSource?.Kind == FieldKind.GroupNameField &&
                 GetGroupNameCondition(field.DataSource.FormulaName) != null;
         }
 

@@ -179,6 +179,9 @@ namespace Import.CrystalReports.Formulas
                 case "distinctcount":
                 case "minimum":
                 case "maximum":
+                case "nthlargest":
+                case "nthsmallest":
+                case "weightedaverage":
                     return true;
 
                 default:

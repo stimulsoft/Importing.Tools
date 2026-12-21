@@ -1059,6 +1059,24 @@ namespace Import.CrystalReports.Formulas
 
                     break;
 
+                case "weightedaverage":
+                    return TranslateWeightedAverage(args, position);
+
+                case "nthlargest":
+                case "nthsmallest":
+                    if (args.Count >= 2 && args[0].Code == "1" && IsNumber(args[1].Type))
+                    {
+                        var field = args[1].Reference;
+                        if (field == null || string.IsNullOrEmpty(field.DataSourceName))
+                            return null;
+
+                        var key = name == "nthlargest" ? "maximum" : "minimum";
+                        return TranslateSummary(key, args.Skip(1).ToList(), position,
+                            condition: "!" + field.GetIsNullCode());
+                    }
+
+                    return null;
+
                 case "minimum":
                 case "maximum":
                     if (args.Count == 1 && args[0].IsRange)
@@ -1162,12 +1180,49 @@ namespace Import.CrystalReports.Formulas
             return new StiCrystalExpression(code, type, isAtomic: true);
         }
 
+        private StiCrystalExpression TranslateWeightedAverage(List<StiCrystalExpression> args, int position)
+        {
+            if (args.Count < 2 || args.Count > 4 || args.Count == 4 && args[3].Literal == null)
+                return null;
+
+            var checks = new List<string>();
+            foreach (var item in args.Take(2))
+            {
+                var field = item.Reference;
+                if (!IsNumber(item.Type) || field == null || field.HasSummaries)
+                    return null;
+
+                if (!string.IsNullOrEmpty(field.DataSourceName))
+                    checks.Add("!" + field.GetIsNullCode());
+
+                if (field.NullFields != null)
+                    checks.AddRange(field.NullFields.Select(f => "!" + f.GetIsNullCode()));
+            }
+
+            var period = args.Count == 4 ? args[3].Literal : null;
+            var band = args.Count > 2 ? ResolveGroupBand(args[2], position, period) + ", " : string.Empty;
+            var value = Coerce(args[0], typeof(decimal)).ToOperand();
+            var weight = Coerce(args[1], typeof(decimal)).ToOperand();
+            var sum = checks.Count == 0 ? "Sum" : "SumIf";
+            var condition = checks.Count == 0 ? "" : ", " + string.Join(" && ", checks.Distinct());
+
+            // Both sums must use the same rows. Div returns zero when the combined weight is zero.
+            var numerator = $"{sum}({band}{value} * {weight}{condition})";
+            var denominator = $"{sum}({band}{weight}{condition})";
+            HasSummaries = true;
+            return new StiCrystalExpression($"Div({numerator}, {denominator})", typeof(decimal), isAtomic: true)
+            {
+                IsCurrency = IsCurrency(args[0])
+            };
+        }
+
         /// <summary>
         /// The summaries over the whole report or over a group: Sum({field}) or Sum({field}, {group condition}).
         /// The third argument is the period of a group by a date, like "monthly": the band of the group by the
         /// field is taken, the report groups by the field with that period.
         /// </summary>
-        private StiCrystalExpression TranslateSummary(string name, List<StiCrystalExpression> args, int position)
+        private StiCrystalExpression TranslateSummary(string name, List<StiCrystalExpression> args, int position,
+            string condition = null)
         {
             if (args.Count < 1 || args.Count > 3 || args.Count == 3 && args[2].Literal == null)
                 return null;
@@ -1208,7 +1263,11 @@ namespace Import.CrystalReports.Formulas
 
             // The summaries of Stimulsoft return decimal for any number; a summary of a currency stays a currency
             var separator = band.Length > 0 ? ", " : string.Empty;
-            return new StiCrystalExpression($"{function}({band}{separator}{args[0].Code})", type, isAtomic: true)
+            var code = condition == null
+                ? $"{function}({band}{separator}{args[0].Code})"
+                : $"{function}If({band}{separator}{args[0].Code}, {condition})";
+
+            return new StiCrystalExpression(code, type, isAtomic: true)
             {
                 IsCurrency = type == typeof(decimal) ? IsCurrency(args[0]) : (bool?)null
             };
