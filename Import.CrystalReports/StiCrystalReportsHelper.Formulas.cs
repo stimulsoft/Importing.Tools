@@ -240,7 +240,14 @@ namespace Import.CrystalReports
 
             foreach (var action in pendingTranslations)
             {
-                action();
+                try
+                {
+                    action();
+                }
+                catch (Exception ex) when (CanContinue(ex))
+                {
+                    RecordFailure(formulaPage.Name + " (expression)", ex);
+                }
             }
 
             pendingTranslations.Clear();
@@ -352,7 +359,7 @@ namespace Import.CrystalReports
                     reference.NullFields = StiCrystalNullFields.Collect(
                         StiCrystalParser.Parse(formula.Text, formula.IsBasic), resolver);
             }
-            catch (StiCrystalFormulaException e)
+            catch (Exception e) when (CanContinue(e))
             {
                 resolver.RemoveReference(formula.Name);
                 variable.InitBy = StiVariableInitBy.Value;
@@ -361,8 +368,10 @@ namespace Import.CrystalReports
 
                 // A formula which the report doesn't use is often left from a removed table or field: two thirds of
                 // the unknown references of the corpus were such formulas, their warnings hid the real ones
-                if (!formula.IsUnused)
-                    warningList.Add(StiWarning.GetWarningFormula(formula.Name, GetWarningMessage(e)));
+                if (!(e is StiCrystalFormulaException error))
+                    RecordFailure(formula.Name, e);
+                else if (!formula.IsUnused)
+                    warningList.Add(StiWarning.GetWarningFormula(formula.Name, GetWarningMessage(error)));
             }
             finally
             {

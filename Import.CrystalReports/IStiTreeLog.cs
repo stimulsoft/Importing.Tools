@@ -40,4 +40,33 @@ namespace Import.CrystalReports
         void WriteNode(string message, object arg);
         void CloseNode();
     }
+
+    internal sealed class StiNullTreeLog : IStiTreeLog
+    {
+        #region IStiTreeLog
+        public void OpenLog(string headerMessage)
+        {
+        }
+
+        public void CloseLog()
+        {
+        }
+
+        public void OpenNode(string message)
+        {
+        }
+
+        public void WriteNode(string message)
+        {
+        }
+
+        public void WriteNode(string message, object arg)
+        {
+        }
+
+        public void CloseNode()
+        {
+        }
+        #endregion
+    }
 }

@@ -387,6 +387,11 @@ namespace Import.CrystalReports
     
 		public StiReport Convert(ReportDocument crystalReport, IStiTreeLog log, bool usePrimitives)
 		{
+            if (log == null)
+                log = new StiNullTreeLog();
+
+            IsPartial = false;
+            warningList.Clear();
             this.usePrimitives = usePrimitives;
             this.mainDocument = crystalReport;
             log.OpenLog("Report");
@@ -428,32 +433,23 @@ namespace Import.CrystalReports
 
                 sqlSelections.Clear();
                 tableSources.Clear();
-                AddPage(stimulReport.Pages[0], crystalReport, false, log);
+                ImportPage(stimulReport.Pages[0], crystalReport, false, log);
 
                 if ((crystalReport.Subreports != null) && (crystalReport.Subreports.Count > 0))
                 {
                     for (int indexPage = 0; indexPage < crystalReport.Subreports.Count; indexPage++)
                     {
                         log.OpenNode(string.Format("Subreport: {0}", crystalReport.Subreports[indexPage].Name));
-                        //stimulReport.Pages.Add(new StiPage(stimulReport));
-                        AddPage(stimulReport.Pages[1 + indexPage], crystalReport.Subreports[indexPage], true, log);
+                        ImportPage(stimulReport.Pages[1 + indexPage], crystalReport.Subreports[indexPage], true, log);
                         log.CloseNode();
                     }
                 }
 
                 ApplySqlSelections();
-
-
-                log.OpenNode("Warnings");
-                foreach (StiWarning warning in warningList)
-                {
-                    log.WriteNode(warning.Message);
-                }
-                log.CloseNode();
             }
-			catch (Exception e)
-			{
-                StiExceptionProvider.Show(e);
+            catch (Exception ex) when (CanContinue(ex))
+            {
+                RecordFailure("Report", ex);
             }
 
             #region Postprocess report
@@ -461,8 +457,15 @@ namespace Import.CrystalReports
             stimulReport.Info.ForceDesigningMode = true;    //force DockToContainer for components with Enabled=false
             foreach (StiPage page in stimulReport.Pages)
             {
-                page.DockToContainer();
-                page.Correct();
+                try
+                {
+                    page.DockToContainer();
+                    page.Correct();
+                }
+                catch (Exception ex) when (CanContinue(ex))
+                {
+                    RecordFailure(page.Name, ex);
+                }
             }
             stimulReport.Info.ForceDesigningMode = false;
 
@@ -477,10 +480,48 @@ namespace Import.CrystalReports
             }
             #endregion
 
+            log.OpenNode("Warnings");
+            foreach (var warning in warningList)
+            {
+                log.WriteNode(warning.Message);
+            }
+            log.CloseNode();
+
             log.CloseLog();
 
 			return stimulReport;
 		}
+
+        public bool IsPartial { get; private set; }
+
+        private static bool CanContinue(Exception error)
+        {
+            return !(error is OutOfMemoryException || error is AccessViolationException ||
+                error is StackOverflowException || error is OperationCanceledException);
+        }
+
+        private void RecordFailure(string location, Exception error)
+        {
+            IsPartial = true;
+            var message = $"Partial import at {location}: {error.GetBaseException().Message}";
+            warningList.Add(new StiWarning(message, error.ToString()));
+        }
+
+        private void ImportPage(StiPage page, ReportDocument report, bool subreport, IStiTreeLog log)
+        {
+            try
+            {
+                AddPage(page, report, subreport, log);
+            }
+            catch (Exception ex) when (CanContinue(ex))
+            {
+                RecordFailure(page.Name, ex);
+            }
+            finally
+            {
+                stimulReport.Info.ForceDesigningMode = false;
+            }
+        }
 
         #region Adds
         /// <summary>
@@ -1798,7 +1839,18 @@ namespace Import.CrystalReports
 		{
 			foreach (ReportObject obj in section.ReportObjects)
 			{
-				StiComponent comp = TypeComponent(obj);
+                StiComponent comp;
+
+                try
+                {
+                    comp = TypeComponent(obj);
+                }
+                catch (Exception ex) when (CanContinue(ex))
+                {
+                    RecordFailure(band.Name + "." + obj.Name, ex);
+                    continue;
+                }
+
 				if (comp != null)
 				{
                     comp.Name = CheckComponentsNames(obj.Name);
@@ -1980,8 +2032,9 @@ namespace Import.CrystalReports
                         }
                 }
             }
-            catch
+            catch (Exception ex) when (CanContinue(ex))
             {
+                RecordFailure(obj.Name, ex);
                 return null;
             }
         }
