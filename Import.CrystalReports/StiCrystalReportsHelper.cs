@@ -1498,7 +1498,7 @@ namespace Import.CrystalReports
 
                             if (!hasRecordSelection)
                             {
-                                AddRecordSelection(dataBand, crystalReport.RecordSelectionFormula);
+                                AddRecordSelection(dataBand, crystalReport);
                                 hasRecordSelection = true;
                             }
 					}

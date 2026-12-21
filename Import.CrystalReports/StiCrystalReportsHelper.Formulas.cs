@@ -28,6 +28,7 @@
 #endregion Copyright (C) 2003-2026 Stimulsoft
 
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -536,7 +537,7 @@ namespace Import.CrystalReports
                     CheckOutsideText(translator, expression);
 
                 if (expression != null && !allowSummaries && translator.HasSummaries)
-                    throw new StiCrystalFormulaException("A summary can't set a parameter of a subreport");
+                    throw new StiCrystalFormulaException($"A summary cannot be evaluated in {place}");
 
                 return expression;
             }
@@ -557,9 +558,10 @@ namespace Import.CrystalReports
         /// which reads them. The formulas of the formatting and of the suppression take NULL as the default value in
         /// Crystal, like Stimulsoft, they are not changed.
         /// </summary>
-        private StiCrystalExpression ApplySelectionNullFields(string text, StiCrystalExpression expression)
+        private StiCrystalExpression ApplySelectionNullFields(string text, StiCrystalExpression expression,
+            ReportDocument report)
         {
-            if (expression == null || expression.Type != typeof(bool) || ConvertsNullsToDefault(mainDocument))
+            if (expression == null || expression.Type != typeof(bool) || ConvertsNullsToDefault(report))
                 return expression;
 
             // The parts of the condition are translated separately; a part which fails keeps the whole filter
@@ -690,10 +692,15 @@ namespace Import.CrystalReports
             if (overridesSuppress)
                 component.Enabled = true;
 
+            SuppressWhen(component, expression.Code);
+        }
+
+        private static void SuppressWhen(StiComponent component, string condition)
+        {
             component.Conditions.Add(new StiCondition
             {
                 Item = StiFilterItem.Expression,
-                Expression = expression.Code,
+                Expression = condition,
                 Enabled = false,
                 Permissions = StiConditionPermissions.None
             });
@@ -704,24 +711,172 @@ namespace Import.CrystalReports
         }
 
         /// <summary>
-        /// The record selection formula of Crystal becomes the filter of the data band.
+        /// Record selection can restrict the query. Saved data selection is local to the already retrieved rows.
+        /// Group selection works at print time and must leave the rows available to the report totals.
         /// </summary>
-        private void AddRecordSelection(StiDataBand dataBand, string text)
+        private void AddRecordSelection(StiDataBand dataBand, ReportDocument report)
         {
+            pendingTranslations.Add(() =>
+            {
+                var record = ApplyRowSelection(dataBand, report, "Record Selection",
+                    () => report.RecordSelectionFormula, pushToSql: true);
+
+                // Saved data selection was added after XI R2.
+                if (StiCrystalVersion.Loaded.Major >= StiCrystalVersion.Crystal2008)
+                {
+                    ApplyRowSelection(dataBand, report, "Saved Data Selection",
+                        () => report.DataDefinition.SavedDataSelectionFormula, pushToSql: false);
+                }
+
+                ApplyGroupSelection(report, record);
+            });
+        }
+
+        private string ReadSelection(string place, Func<string> read)
+        {
+            try
+            {
+                return read();
+            }
+            catch (Exception e)
+            {
+                warningList.Add(StiWarning.GetWarningFormula(place, e.Message));
+                return null;
+            }
+        }
+
+        private string ApplyRowSelection(StiDataBand dataBand, ReportDocument report, string place,
+            Func<string> read, bool pushToSql)
+        {
+            var text = ReadSelection(place, read);
+            if (string.IsNullOrWhiteSpace(text))
+                return null;
+
+            var expression = TranslateFormula(text, place, allowSummaries: false);
+            if (expression == null)
+                return null;
+
+            if (expression.Type != typeof(bool))
+            {
+                warningList.Add(StiWarning.GetWarningFormula(place, "The filter is not boolean"));
+                return null;
+            }
+
+            expression = ApplySelectionNullFields(text, expression, report);
+            dataBand.Filters.Add(new StiFilter(expression.Code));
+            dataBand.FilterMode = StiFilterMode.And;
+            dataBand.FilterOn = true;
+
+            if (pushToSql)
+                AddSqlSelection(dataBand, text);
+
+            AddChartRecordSelection(expression.Code);
+            AddCrossTabRecordSelection(dataBand, expression.Code);
+            return text;
+        }
+
+        /// <summary>
+        /// Only a predicate constant throughout the group can be applied to all its bands. A condition on a
+        /// nested group could hide a parent header or footer even when a sibling group is still visible.
+        /// </summary>
+        private void ApplyGroupSelection(ReportDocument report, string record)
+        {
+            const string Place = "Group Selection";
+            var text = ReadSelection(Place, () => report.DataDefinition.GroupSelectionFormula);
             if (string.IsNullOrWhiteSpace(text))
                 return;
 
-            pendingTranslations.Add(() =>
-            {
-                var expression = ApplySelectionNullFields(text, TranslateFormula(text, "Record Selection"));
-                if (expression == null || expression.Type != typeof(bool))
-                    return;
+            var expression = TranslateFormula(text, Place);
+            if (expression == null)
+                return;
 
-                dataBand.Filters.Add(new StiFilter(expression.Code));
-                dataBand.FilterOn = true;
-                AddSqlSelection(dataBand, text);
-                AddChartRecordSelection(expression.Code);
-            });
+            var predicate = StiCrystalParser.Parse(text);
+
+            // Some reports repeat a field = parameter test in both selections. Once it is a required
+            // condition of the row filter, every surviving row already satisfies it (G892-G896).
+            if (record != null && predicate.Kind == StiCrystalNodeKind.Binary && predicate.Text == "=" &&
+                predicate.Children.All(c => c.Kind == StiCrystalNodeKind.Reference) &&
+                HasRequiredEquality(StiCrystalParser.Parse(record), predicate))
+                return;
+
+            var key = groupFields.Count == 1 ? ((DictionaryEntry)groupFields[0]).Key as string : null;
+            if (expression.Type != typeof(bool) || key == null || resolver.GetGroupFields(key, null) == null ||
+                string.IsNullOrEmpty(resolver.GetReference(key)?.DataSourceName) ||
+                specifiedGroupNames.ContainsKey(key) || !IsGroupPredicate(predicate, key))
+            {
+                warningList.Add(StiWarning.GetWarningFormula(Place,
+                    "Only conditions on a single group key and its summaries can be applied at print time"));
+                return;
+            }
+
+            expression = ApplySelectionNullFields(text, expression, report);
+            var condition = "!(" + expression.Code + ")";
+
+            foreach (var band in formulaPage.Components.OfType<StiBand>())
+            {
+                var master = (band as StiChildBand)?.GetMaster() ?? band;
+                if (master is StiGroupHeaderBand || master is StiGroupFooterBand || master is StiDataBand)
+                    SuppressWhen(band, condition);
+            }
+        }
+
+        private static bool HasRequiredEquality(StiCrystalNode node, StiCrystalNode predicate)
+        {
+            if (node.Kind != StiCrystalNodeKind.Binary)
+                return false;
+
+            if (node.Text == "and")
+                return node.Children.Any(child => HasRequiredEquality(child, predicate));
+
+            return node.Text == "=" && node.Children.All(c => c.Kind == StiCrystalNodeKind.Reference) &&
+                node.Children[0].Text == predicate.Children[0].Text &&
+                node.Children[1].Text == predicate.Children[1].Text;
+        }
+
+        private bool IsGroupPredicate(StiCrystalNode node, string key)
+        {
+            switch (node.Kind)
+            {
+                case StiCrystalNodeKind.Boolean:
+                case StiCrystalNodeKind.Number:
+                case StiCrystalNodeKind.Date:
+                case StiCrystalNodeKind.String:
+                    return true;
+
+                case StiCrystalNodeKind.Reference:
+                    return node.Text.StartsWith("?") ||
+                        string.Equals(node.Text, key, StringComparison.OrdinalIgnoreCase);
+
+                case StiCrystalNodeKind.Unary:
+                case StiCrystalNodeKind.Binary:
+                case StiCrystalNodeKind.Range:
+                case StiCrystalNodeKind.Array:
+                case StiCrystalNodeKind.If:
+                    return node.Children.All(child => IsGroupPredicate(child, key));
+
+                case StiCrystalNodeKind.Call:
+                    var args = node.Children;
+                    if (args.Count != 2 || args[0].Kind != StiCrystalNodeKind.Reference ||
+                        args[1].Kind != StiCrystalNodeKind.Reference ||
+                        !string.Equals(args[1].Text, key, StringComparison.OrdinalIgnoreCase) ||
+                        string.IsNullOrEmpty(resolver.GetReference(args[0].Text)?.DataSourceName))
+                        return false;
+
+                    // Count in Stimulsoft includes NULL rows, so it cannot stand for a Crystal count of a field.
+                    switch (node.Text.ToLowerInvariant())
+                    {
+                        case "sum":
+                        case "minimum":
+                        case "maximum":
+                        case "average":
+                            return true;
+                    }
+
+                    return false;
+
+                default:
+                    return false;
+            }
         }
 
         /// <summary>
