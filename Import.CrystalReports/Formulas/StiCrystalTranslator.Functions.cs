@@ -1113,6 +1113,16 @@ namespace Import.CrystalReports.Formulas
                 case "groupnumber":
                     return new StiCrystalExpression("GroupLine", typeof(int), isAtomic: true);
 
+                // Crystal starts at level zero before the viewer drills into a group.
+                case "drilldowngrouplevel":
+                    if (args.Count == 0)
+                    {
+                        UsesDrillDownGroupLevel = true;
+                        return new StiCrystalExpression("0", typeof(int), isAtomic: true);
+                    }
+
+                    break;
+
                 case "onfirstrecord":
                     return new StiCrystalExpression("LineThrough == 1", typeof(bool));
 
@@ -1538,7 +1548,7 @@ namespace Import.CrystalReports.Formulas
         /// red + green * 256 + blue * 65536 as in Crystal, a style is a number from StiCrystalFormatConstants,
         /// DefaultAttribute is -1. The importer compares the formula with these numbers to make the conditions.
         /// </summary>
-        private static StiCrystalExpression TranslateFormatConstant(string name, List<StiCrystalExpression> args)
+        private StiCrystalExpression TranslateFormatConstant(string name, List<StiCrystalExpression> args)
         {
             if (IsColorFunction(name) && args.Count == 3)
             {
@@ -1550,6 +1560,9 @@ namespace Import.CrystalReports.Formulas
 
             if (args.Count != 0)
                 return null;
+
+            if (name == "defaultattribute" && DefaultSuppress.HasValue)
+                return new StiCrystalExpression(DefaultSuppress.Value ? "true" : "false", typeof(bool), isAtomic: true);
 
             int value;
             if (!StiCrystalFormatConstants.TryGetValue(name, out value))

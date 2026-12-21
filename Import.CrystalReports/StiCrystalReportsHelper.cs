@@ -1762,7 +1762,11 @@ namespace Import.CrystalReports
 				{
                     comp.Name = CheckComponentsNames(obj.Name);
                     var currentFieldValue = GetCurrentFieldValue(obj, comp);
-                    AddSuppressCondition(comp, GetSuppressFormula(obj), comp.Name, currentFieldValue);
+                    var suppressFormula = GetSuppressFormula(obj);
+                    if (!string.IsNullOrWhiteSpace(suppressFormula))
+                        AddSuppressCondition(comp, suppressFormula, comp.Name, obj.ObjectFormat.EnableSuppress,
+                            currentFieldValue: currentFieldValue);
+
                     AddFormatConditions(comp, obj, currentFieldValue);
 
                     if ((comp is StiVerticalLinePrimitive) || (comp is StiRectanglePrimitive))

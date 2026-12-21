@@ -84,6 +84,13 @@ namespace Import.CrystalReports.Formulas
         /// </summary>
         public bool HasSummaries { get; private set; }
 
+        internal bool UsesDrillDownGroupLevel { get; private set; }
+
+        /// <summary>
+        /// The original Suppress checkbox, or null outside a suppression formula.
+        /// </summary>
+        internal bool? DefaultSuppress { get; set; }
+
         /// <summary>
         /// True if the last translated formula assigns a global variable. Crystal calculates such a formula even in
         /// a suppressed section, so the section is not disabled.
@@ -113,6 +120,7 @@ namespace Import.CrystalReports.Formulas
         {
             node = StiCrystalFunctionInliner.Inline(node, resolver);
             HasSummaries = false;
+            UsesDrillDownGroupLevel = false;
             assignmentCount = 0;
             variables = new Dictionary<string, StiCrystalExpression>(StringComparer.OrdinalIgnoreCase);
 
@@ -1457,9 +1465,8 @@ namespace Import.CrystalReports.Formulas
         }
 
         /// <summary>
-        /// DefaultAttribute in a condition, like "if DefaultAttribute or {x} <> 'Charge'" in the suppression of
-        /// a section, is the checkbox of the attribute; with a formula the checkbox is off, so it is false. The
-        /// constant of the formatting, -1, broke the conditions of G2397, G2398 and G2400.
+        /// A formatting formula without a known checkbox uses false in a boolean context (G2397, G2398,
+        /// G2400). A suppression formula already has the boolean value of its own checkbox.
         /// </summary>
         private static StiCrystalExpression ToCondition(StiCrystalExpression value)
         {

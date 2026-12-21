@@ -427,6 +427,9 @@ namespace Import.CrystalReports
                 if (!formula.NullsAsDefault)
                     reference.NullFields = StiCrystalNullFields.Collect(
                         StiCrystalParser.Parse(formula.Text, formula.IsBasic), resolver);
+
+                if (!formula.IsUnused)
+                    WarnAboutDrillDown(translator);
             }
             catch (Exception e) when (CanContinue(e))
             {
@@ -522,7 +525,7 @@ namespace Import.CrystalReports
         /// functions (G2032: MaxDate in a link of a subreport broke the compilation).
         /// </summary>
         private StiCrystalExpression TranslateFormula(string text, string place,
-            StiCrystalReference currentFieldValue = null, bool allowSummaries = true)
+            StiCrystalReference currentFieldValue = null, bool allowSummaries = true, bool? defaultSuppress = null)
         {
             if (string.IsNullOrWhiteSpace(text))
                 return null;
@@ -530,7 +533,7 @@ namespace Import.CrystalReports
             resolver.CurrentFieldValue = GetInlineFieldValue(currentFieldValue);
             try
             {
-                var translator = new StiCrystalTranslator(resolver);
+                var translator = new StiCrystalTranslator(resolver) { DefaultSuppress = defaultSuppress };
                 var expression = translator.Translate(text);
 
                 if (expression != null)
@@ -582,13 +585,22 @@ namespace Import.CrystalReports
         /// a summary without arguments, Count() of the whole report, is not known to the compiled code of
         /// a condition: the suppression of the sections of G0318 failed the compilation of the report.
         /// </summary>
-        private static void CheckOutsideText(StiCrystalTranslator translator, StiCrystalExpression expression)
+        private void CheckOutsideText(StiCrystalTranslator translator, StiCrystalExpression expression)
         {
             if (IsRunningExpression(expression.Code))
                 throw new StiCrystalFormulaException("A running total can be used only in the text of a field");
 
             if (translator.HasSummaries && SummaryWithoutArguments.IsMatch(expression.Code))
                 throw new StiCrystalFormulaException("A summary of the whole report can be used only in a text");
+
+            WarnAboutDrillDown(translator);
+        }
+
+        private void WarnAboutDrillDown(StiCrystalTranslator translator)
+        {
+            const string Message = "DrillDownGroupLevel is fixed at 0 for the initial report view.";
+            if (translator.UsesDrillDownGroupLevel && !warningList.Any(warning => warning.Message == Message))
+                warningList.Add(new StiWarning(Message, "Interactive group drill-down is not imported."));
         }
 
         /// <summary>
@@ -614,14 +626,14 @@ namespace Import.CrystalReports
         /// of a section or of an object overrides its own checkbox Suppress, so the component is enabled; the formula
         /// of an area doesn't override the checkbox of the section.
         /// </summary>
-        private void AddSuppressCondition(StiComponent component, string text, string place,
+        private void AddSuppressCondition(StiComponent component, string text, string place, bool defaultSuppress,
             StiCrystalReference currentFieldValue = null, bool overridesSuppress = true)
         {
             if (string.IsNullOrWhiteSpace(text))
                 return;
 
             pendingTranslations.Add(() =>
-                ApplySuppressCondition(component, text, place, currentFieldValue, overridesSuppress));
+                ApplySuppressCondition(component, text, place, defaultSuppress, currentFieldValue, overridesSuppress));
         }
 
         /// <summary>
@@ -649,8 +661,8 @@ namespace Import.CrystalReports
                 return;
             }
 
-            AddSuppressCondition(band, sectionFormula, band.Name);
-            AddSuppressCondition(band, areaFormula, area?.Name, overridesSuppress: false);
+            AddSuppressCondition(band, sectionFormula, band.Name, sectionSuppressed);
+            AddSuppressCondition(band, areaFormula, area?.Name, areaSuppressed, overridesSuppress: false);
         }
 
         private static Area GetArea(ReportDocument report, Section section)
@@ -674,10 +686,11 @@ namespace Import.CrystalReports
             return string.IsNullOrWhiteSpace(text) ? null : text;
         }
 
-        private void ApplySuppressCondition(StiComponent component, string text, string place,
+        private void ApplySuppressCondition(StiComponent component, string text, string place, bool defaultSuppress,
             StiCrystalReference currentFieldValue, bool overridesSuppress)
         {
-            var expression = TranslateFormula(text, place, currentFieldValue);
+            var expression = TranslateFormula(text, place, currentFieldValue: currentFieldValue,
+                defaultSuppress: defaultSuppress);
             if (expression == null)
                 return;
 
