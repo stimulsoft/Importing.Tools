@@ -46,6 +46,10 @@ namespace Import.CrystalReports.Formulas
         private const string MonthStart = "DateSerial(Today.Year, Today.Month, 1)";
 
         private const string YearStart = "DateSerial(Today.Year, 1, 1)";
+        private static readonly string[] FirstWeekDays =
+        {
+            "crsunday", "crmonday", "crtuesday", "crwednesday", "crthursday", "crfriday", "crsaturday"
+        };
         #endregion
 
         #region Consts.Strings
@@ -474,6 +478,11 @@ namespace Import.CrystalReports.Formulas
         {
             if (args.Count == 0)
             {
+                var weekday = Array.IndexOf(FirstWeekDays, name);
+                if (weekday >= 0)
+                    return new StiCrystalExpression((weekday + 1).ToString(CultureInfo.InvariantCulture), typeof(int),
+                        isAtomic: true);
+
                 var range = TranslateDateRange(name);
                 if (range != null)
                     return range;
@@ -539,7 +548,15 @@ namespace Import.CrystalReports.Formulas
 
                 case "dateserial":
                     if (args.Count == 3 && args.All(a => IsNumber(a.Type)))
-                        return TranslateDate(args);
+                    {
+                        // Crystal rolls day zero into the preceding month. The plain DateSerial of Stimulsoft
+                        // delegates to DateTime and rejects both day zero and month thirteen.
+                        var year = Coerce(args[0], typeof(long)).Code;
+                        var month = Coerce(args[1], typeof(int)).ToOperand();
+                        var day = Coerce(args[2], typeof(int)).ToOperand();
+                        var date = $"DateSerial({year}, 1, 1).AddMonths({month} - 1).AddDays({day} - 1)";
+                        return new StiCrystalExpression(date, typeof(DateTime), isAtomic: true);
+                    }
 
                     break;
 
@@ -643,7 +660,7 @@ namespace Import.CrystalReports.Formulas
         /// </summary>
         private static StiCrystalExpression TranslateDateDiff(List<StiCrystalExpression> args, int position)
         {
-            if (args.Count != 3 || args[0].Literal == null)
+            if (args.Count != 3 && args.Count != 4 || args[0].Literal == null)
                 throw new StiCrystalFormulaException("DateDiff needs a constant interval", position);
 
             var start = args[1].ToOperand();
@@ -669,9 +686,16 @@ namespace Import.CrystalReports.Formulas
                     break;
 
                 case "w":
-                case "ww":
                     code = $"({end}.Date - {start}.Date).Days / 7";
                     break;
+
+                case "ww":
+                    var firstDay = 1;
+                    if (args.Count == 4 && (!int.TryParse(args[3].Code, NumberStyles.None,
+                        CultureInfo.InvariantCulture, out firstDay) || firstDay < 1 || firstDay > 7))
+                        throw new StiCrystalFormulaException("DateDiff needs a fixed first weekday", position);
+
+                    return TranslateCalendarWeeks(args[1], args[2], firstDay);
 
                 case "h":
                     code = $"(int)({end} - {start}).TotalHours";
@@ -690,6 +714,19 @@ namespace Import.CrystalReports.Formulas
             }
 
             return new StiCrystalExpression(code, typeof(int));
+        }
+
+        /// <summary>
+        /// Count calendar week boundaries including the end date but excluding the start date. January 1 of
+        /// year 1 was a Monday (2 in Crystal). Shift the origin so week numbers change on the requested day.
+        /// </summary>
+        private static StiCrystalExpression TranslateCalendarWeeks(StiCrystalExpression start,
+            StiCrystalExpression end, int firstDay)
+        {
+            var offset = (9 - firstDay) % 7;
+            var first = $"(({start.ToOperand()}.Date - DateSerial(1, 1, 1)).Days + {offset}) / 7";
+            var last = $"(({end.ToOperand()}.Date - DateSerial(1, 1, 1)).Days + {offset}) / 7";
+            return new StiCrystalExpression($"({last}) - ({first})", typeof(int));
         }
 
         private static StiCrystalExpression TranslateDate(List<StiCrystalExpression> args)
