@@ -38,7 +38,7 @@ namespace Import.CrystalReports
     /// directions occur: Orders_Detail -> Orders -> Customer in G1082, Customer -> Orders in G2899 and the other
     /// samples of the Xtreme database. A relation of Stimulsoft needs the parent, the table of "one", and the import
     /// always took the destination: in G2899 Customer became the main source and every customer showed one order of
-    /// its 2192. The report keeps no keys of the tables, so the names decide: the side whose fields look like the key
+    /// its 2192. In the absence of explicit keys, the names decide: the side whose fields look like the key
     /// of their own table (Customer.Customer ID, film.film_id, Account.Account Number) is the parent. On two samples
     /// (539 links) 76 links were turned, all from the table of "one"; no link had a key on both sides.
     /// </summary>
@@ -57,6 +57,22 @@ namespace Import.CrystalReports
             IList<string> destinationFields)
         {
             return IsKeyOfTable(sourceTable, sourceFields) && !IsKeyOfTable(destinationTable, destinationFields);
+        }
+
+        /// <summary>
+        /// If neither alias identifies its own key, try the physical names of the source and target tables.
+        /// Keep the previous direction when both sides are equally plausible.
+        /// </summary>
+        internal static bool IsSourceParent(string sourceAlias, IList<string> sourceFields, string targetAlias,
+            IList<string> targetFields, string sourceName, string targetName)
+        {
+            var sourceKey = IsKeyOfTable(sourceAlias, sourceFields);
+            var targetKey = IsKeyOfTable(targetAlias, targetFields);
+
+            if (sourceKey || targetKey)
+                return sourceKey && !targetKey;
+
+            return IsSourceParent(sourceName, sourceFields, targetName, targetFields);
         }
 
         /// <summary>

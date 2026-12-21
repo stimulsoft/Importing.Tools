@@ -133,7 +133,7 @@ namespace Import.CrystalReports
 			StiDataRelationsCollection drc = table.GetParentRelations();
 			foreach (StiDataRelation relation in drc)
 			{
-				MakeTableNameRecursive(relation.ParentSource, currentName + relation.Name, keepNamed);
+				MakeTableNameRecursive(relation.ParentSource, currentName + relation.Name, keepNamed: keepNamed);
 			}
 		}
 
@@ -487,6 +487,7 @@ namespace Import.CrystalReports
         {
             pictureSubreport = isSubReport ? crystalReport.Name : null;
             InitRasPage();
+            InitRasDatabase();
             InitFormulas(page);
             SetFormulaMetadata(rasDataDefinition);
             AddCustomFunctions();
@@ -1086,28 +1087,7 @@ namespace Import.CrystalReports
             var pageRelations = new List<StiDataRelation>();
             foreach (TableLink link in crystalReport.Database.Links)
             {
-                // The table of "one" is the parent, the link of Crystal may go from it (Customer -> Orders)
-                var sourceFields = link.SourceFields.Cast<DatabaseFieldDefinition>().Select(f => f.Name).ToList();
-                var destinationFields = link.DestinationFields.Cast<DatabaseFieldDefinition>()
-                    .Select(f => f.Name).ToList();
-                var sourceParent = StiCrystalTableLinks.IsSourceParent(link.SourceTable.Name, sourceFields,
-                    link.DestinationTable.Name, destinationFields);
-                var parentTable = sourceParent ? link.SourceTable : link.DestinationTable;
-                var childTable = sourceParent ? link.DestinationTable : link.SourceTable;
-
-                StiDataRelation relation = new StiDataRelation();
-                relation.Alias = string.Format("{0} to {1}", childTable.Name, parentTable.Name);
-                relation.ParentSource = (StiDataSource)htTableNameToDataSource[parentTable.Name];
-                relation.ParentColumns = (sourceParent ? sourceFields : destinationFields).ToArray();
-                relation.ChildSource = (StiDataSource)htTableNameToDataSource[childTable.Name];
-                relation.ChildColumns = (sourceParent ? destinationFields : sourceFields).ToArray();
-                relation.Name = CreateRelationName(relation, parentTable.Name);
-                relation.NameInSource = relation.Name;
-                stimulReport.Dictionary.Relations.Add(relation);
-                htDataSourceParent[relation.ParentSource] = relation.ParentSource;
-                pageRelations.Add(relation);
-
-                log.WriteNode("Data Relation: ", parentTable.Name);
+                AddTableLink(link, pageRelations, log);
             }
             log.CloseNode();
             #endregion
@@ -1123,17 +1103,18 @@ namespace Import.CrystalReports
                 .Where(r => !unusedSources.Contains(r.ChildSource))
                 .Select(r => r.ParentSource));
 
-            //foreach (StiDataSource dataSource in stimulReport.Dictionary.DataSources)
             foreach (StiDataSource dataSource in dataSourcesOnThisPage)
             {
-                if (!usedParents.Contains(dataSource) && !unusedSources.Contains(dataSource))
-                {
-                    if (mainDataSource == null)
-                    {
-                        mainDataSource = dataSource;
-                    }
-                    MakeTableNameRecursive(dataSource, dataSource.Name);
-                }
+                if (usedParents.Contains(dataSource) || unusedSources.Contains(dataSource))
+                    continue;
+
+                // A second child of the same parent cannot replace the path from the data band (G3036).
+                MakeTableNameRecursive(dataSource, dataSource.Name, keepNamed: mainDataSource != null);
+                if (mainDataSource == null)
+                    mainDataSource = dataSource;
+                else
+                    WarnLink($"{mainDataSource.Name}, {dataSource.Name}",
+                        "The band reads only the first source. Joining the two result sets may require a query");
             }
 
             // A table of a subreport which repeats a table of the report is a copy outside the dictionary and has no

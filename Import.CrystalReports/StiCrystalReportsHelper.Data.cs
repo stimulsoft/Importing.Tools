@@ -33,7 +33,6 @@ using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
 using System.Text.RegularExpressions;
 using CrystalDecisions.CrystalReports.Engine;
 using CrystalDecisions.Shared;
@@ -90,7 +89,182 @@ namespace Import.CrystalReports
             };
         #endregion
 
+        #region Fields.Data
+        private readonly Dictionary<string, RasData.ISCRTable> rasTables =
+            new Dictionary<string, RasData.ISCRTable>(StringComparer.Ordinal);
+        private readonly HashSet<StiDataRelation> outerRelations = new HashSet<StiDataRelation>();
+        private RasData.ISCRTableLinks rasLinks;
+        private RasData.ISCRTableJoins rasJoins;
+        private int rasLinkIndex;
+        #endregion
+
         #region Methods.Data
+        /// <summary>
+        /// Engine.Table.Name is the RAS alias. The same alias (especially Command) can occur in every subreport.
+        /// </summary>
+        private void InitRasDatabase()
+        {
+            rasTables.Clear();
+            outerRelations.Clear();
+            rasLinks = null;
+            rasJoins = null;
+            rasLinkIndex = 0;
+
+            if (rasClient == null)
+                return;
+
+            try
+            {
+                var database = pictureSubreport == null
+                    ? rasClient.Database
+                    : rasClient.SubreportController.GetSubreportDatabase(pictureSubreport);
+
+                foreach (RasData.ISCRTable table in database.Tables)
+                {
+                    if (!string.IsNullOrEmpty(table.Alias))
+                        rasTables[table.Alias] = table;
+                }
+
+                rasLinks = database.TableLinks;
+                rasJoins = database.TableJoins;
+            }
+            catch (Exception ex) when (CanContinue(ex))
+            {
+                // Engine still exposes the simple links when the optional join metadata is missing.
+                warningList.Add(new StiWarning($"Database metadata: {ex.Message}",
+                    "Check command text and joins in the imported data sources."));
+            }
+        }
+
+        private RasData.ISCRTable GetRasTable(Table table)
+        {
+            rasTables.TryGetValue(table.Name, out var rasTable);
+            return rasTable;
+        }
+
+        private void AddTableLink(TableLink link, List<StiDataRelation> relations, IStiTreeLog log)
+        {
+            // Engine.Database.Links wraps the same RAS collection in report order.
+            var index = rasLinkIndex++;
+            var sourceName = link.SourceTable.Name;
+            var targetName = link.DestinationTable.Name;
+            var location = $"{sourceName} -> {targetName}";
+            var source = htTableNameToDataSource[sourceName] as StiDataSource;
+            var target = htTableNameToDataSource[targetName] as StiDataSource;
+            var from = link.SourceFields.Cast<DatabaseFieldDefinition>().Select(f => f.Name).ToArray();
+            var to = link.DestinationFields.Cast<DatabaseFieldDefinition>().Select(f => f.Name).ToArray();
+
+            if (source == null || target == null || from.Length == 0 || from.Length != to.Length)
+            {
+                WarnLink(location, "The tables or linked columns are missing");
+                return;
+            }
+
+            LinkJoinType join;
+            var fullOuter = false;
+            try
+            {
+                join = link.JoinType;
+
+                // Engine maps both full outer and advanced joins to Equal in SP41.
+                if (join == LinkJoinType.Equal && rasLinks != null && index < rasLinks.Count)
+                {
+                    var rasLink = rasLinks[index];
+                    if (rasLink.SourceTableAlias == sourceName && rasLink.TargetTableAlias == targetName)
+                    {
+                        if (rasLink.JoinType == RasData.CrTableJoinTypeEnum.crTableJoinTypeAdvance)
+                        {
+                            WarnLink(location, "An advanced join cannot be reduced to an equality relation");
+                            return;
+                        }
+
+                        fullOuter = rasLink.JoinType == RasData.CrTableJoinTypeEnum.crTableJoinTypeOuterJoin;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                WarnLink(location, "The join type is unavailable");
+                return;
+            }
+
+            var joinName = fullOuter ? "FullOuter" : join.ToString();
+            log.WriteNode("Join: ", $"{location} ({joinName})");
+
+            // A DataRelation always compares the two keys for equality.
+            if (join != LinkJoinType.Equal && join != LinkJoinType.LeftOuter && join != LinkJoinType.RightOuter)
+            {
+                WarnLink(location, $"The {join} comparison cannot be represented by an equality relation");
+                return;
+            }
+
+            rasTables.TryGetValue(sourceName, out var sourceTable);
+            rasTables.TryGetValue(targetName, out var targetTable);
+            var sourceParent = StiCrystalTableLinks.IsSourceParent(sourceName, from, targetName, to,
+                sourceTable?.Name, targetTable?.Name);
+
+            var parent = sourceParent ? source : target;
+            var child = sourceParent ? target : source;
+            if (HasParent(parent, child, relations))
+            {
+                WarnLink(location, "The link would create a circular parent path");
+                return;
+            }
+
+            var parentName = sourceParent ? sourceName : targetName;
+            var childName = sourceParent ? targetName : sourceName;
+
+            // StiDictionary resolves these arrays against DataTable.Columns, so keep the original column names.
+            var relation = new StiDataRelation
+            {
+                Alias = $"{childName} to {parentName}",
+                ParentSource = parent,
+                ParentColumns = sourceParent ? from : to,
+                ChildSource = child,
+                ChildColumns = sourceParent ? to : from
+            };
+            relation.Name = CreateRelationName(relation, parentName);
+            relation.NameInSource = relation.Name;
+            stimulReport.Dictionary.Relations.Add(relation);
+            htDataSourceParent[parent] = parent;
+            relations.Add(relation);
+            log.WriteNode("Data Relation: ", parentName);
+
+            // The engine can skip a DataRelation silently when the key types differ.
+            // Keep the original schema because the provider may return different types at runtime.
+            for (var k = 0; k < from.Length; k++)
+            {
+                var left = source.Columns.Cast<StiDataColumn>().FirstOrDefault(c => c.NameInSource == from[k]);
+                var right = target.Columns.Cast<StiDataColumn>().FirstOrDefault(c => c.NameInSource == to[k]);
+                if (left?.Type == null || right?.Type == null || left.Type == right.Type)
+                    continue;
+
+                WarnLink(location, $"The key types differ for {from[k]} ({left.Type.Name}) and " +
+                    $"{to[k]} ({right.Type.Name}). The relation requires matching types at runtime");
+            }
+
+            if (fullOuter || join != LinkJoinType.Equal)
+            {
+                outerRelations.Add(relation);
+
+                // The band enumerates child rows. A lookup alone cannot print a parent with no matching child.
+                if (fullOuter || sourceParent == (join == LinkJoinType.LeftOuter))
+                    WarnLink(location, $"The {joinName} lookup may omit parents without matching child rows");
+            }
+        }
+
+        private void WarnLink(string location, string message)
+        {
+            warningList.Add(new StiWarning($"Table link '{location}': {message}",
+                "Check the join and the data source of the band."));
+        }
+
+        private static bool HasParent(StiDataSource source, StiDataSource ancestor, List<StiDataRelation> relations)
+        {
+            return source == ancestor || relations.Any(r => r.ChildSource == source &&
+                HasParent(r.ParentSource, ancestor, relations));
+        }
+
         // A text driver can store a directory ending in a slash as its server. An empty database name
         // produces an empty element name in an XML report, which cannot be loaded back (G1501).
         private static string GetFileDatabaseName(string serverName, string fallback)
@@ -133,6 +307,7 @@ namespace Import.CrystalReports
             if (used.Count == 0)
                 return unused;
 
+            IncludeEnforcedTables(used);
             var changed = true;
             while (changed)
             {
@@ -161,6 +336,41 @@ namespace Import.CrystalReports
             }
 
             return unused;
+        }
+
+        // Enforced From keeps the source when the target is read. Enforced To works the other way.
+        // Follow chains before discarding tables with no fields in the layout.
+        private void IncludeEnforcedTables(HashSet<StiDataSource> used)
+        {
+            if (rasJoins == null)
+                return;
+
+            bool added;
+            do
+            {
+                added = false;
+                foreach (RasData.ISCRTableJoin join in rasJoins)
+                {
+                    var enforce = join.EnforceJoin;
+                    if (enforce == RasData.CrTableJoinEnforcedEnum.crTableJoinEnforcedNotEnforced)
+                        continue;
+
+                    var from = htTableNameToDataSource[join.SourceTableAlias] as StiDataSource;
+                    var to = htTableNameToDataSource[join.TargetTableAlias] as StiDataSource;
+                    if (from == null || to == null)
+                        continue;
+
+                    var both = enforce == RasData.CrTableJoinEnforcedEnum.crTableJoinEnforcedBoth;
+                    var requireFrom = both || enforce == RasData.CrTableJoinEnforcedEnum.crTableJoinEnforcedFrom;
+                    var requireTo = both || enforce == RasData.CrTableJoinEnforcedEnum.crTableJoinEnforcedTo;
+                    if (requireFrom && used.Contains(to))
+                        added |= used.Add(from);
+
+                    if (requireTo && used.Contains(from))
+                        added |= used.Add(to);
+                }
+            }
+            while (added);
         }
 
         /// <summary>
@@ -333,10 +543,10 @@ namespace Import.CrystalReports
         /// What a table reads: the SQL of a Command or the table of the database. The tables of the report and of
         /// its subreports with one name and one query are one data source.
         /// </summary>
-        private static string GetTableQuery(Table table)
+        private string GetTableQuery(Table table)
         {
             var connection = table.LogOnInfo.ConnectionInfo;
-            var command = GetRasObject(table, "RasTable") as RasData.CommandTable;
+            var command = GetRasTable(table) as RasData.CommandTable;
             var query = command != null ? command.CommandText : table.Location;
 
             return $"{connection.ServerName}|{connection.DatabaseName}|{query}";
@@ -353,7 +563,7 @@ namespace Import.CrystalReports
 
         private void ApplySqlCommand(StiSqlSource source, Table table)
         {
-            var rasTable = GetRasObject(table, "RasTable");
+            var rasTable = GetRasTable(table);
 
             var command = rasTable as RasData.CommandTable;
             if (command != null)
@@ -419,12 +629,24 @@ namespace Import.CrystalReports
                 foreach (StiDataRelation relation in stimulReport.Dictionary.Relations)
                 {
                     if (relation.ChildSource != source || relation.ParentSource?.Name != reference.DataSourceName ||
-                        relation.ParentColumns == null || relation.ChildColumns == null)
+                        outerRelations.Contains(relation) || relation.ParentColumns == null ||
+                        relation.ChildColumns == null)
                         continue;
 
-                    var index = Array.IndexOf(relation.ParentColumns, reference.ColumnName);
+                    if (string.IsNullOrEmpty(reference.ColumnName))
+                        continue;
+
+                    var parentColumn = relation.ParentSource.Columns[reference.ColumnName];
+                    if (parentColumn == null)
+                        continue;
+
+                    var index = Array.IndexOf(relation.ParentColumns, parentColumn.NameInSource);
                     if (index >= 0 && index < relation.ChildColumns.Length)
-                        columnName = relation.ChildColumns[index];
+                    {
+                        var field = relation.ChildColumns[index];
+                        columnName = source.Columns.Cast<StiDataColumn>()
+                            .FirstOrDefault(c => c.NameInSource == field)?.Name;
+                    }
                 }
             }
 
@@ -1007,24 +1229,6 @@ namespace Import.CrystalReports
                 variable.Value = keys[0];
         }
 
-        /// <summary>
-        /// Returns the object of the RAS behind an object of the engine. The properties are private in the base
-        /// classes, so they are searched through the base types: the reflection of a derived type doesn't see them.
-        /// </summary>
-        private static object GetRasObject(object engineObject, string property)
-        {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public |
-                BindingFlags.DeclaredOnly;
-
-            for (var type = engineObject?.GetType(); type != null; type = type.BaseType)
-            {
-                var info = type.GetProperty(property, flags);
-                if (info != null)
-                    return info.GetValue(engineObject, null);
-            }
-
-            return null;
-        }
         #endregion
     }
 }
