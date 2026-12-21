@@ -43,8 +43,7 @@ namespace Import.CrystalReports
         {
             return new StiWarning(
                 string.Format("Image '{0}': Impossible to get content", objectName),
-                "When using CrystalReports from .Net, it is possible to get only some properties of report object." +
-                " For example, it is possible to get only image size and location, it is impossible to get image content.");
+                "Neither the report model nor the embedded image reader supplied an image.");
         }
 
         public static StiWarning GetWarningDatabase(string objectName)

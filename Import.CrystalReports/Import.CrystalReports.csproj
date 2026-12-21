@@ -184,6 +184,7 @@
     <Compile Include="StiCrystalReportsHelper.Names.cs" />
     <Compile Include="StiCrystalNameTable.cs" />
     <Compile Include="StiCrystalReportsHelper.Objects.cs" />
+    <Compile Include="Runtime\StiCrystalPictureReader.cs" />
     <Compile Include="Runtime\StiCrystalVersion.cs" />
     <Compile Include="IStiTreeLog.cs" />
     <Compile Include="MainForm.cs">

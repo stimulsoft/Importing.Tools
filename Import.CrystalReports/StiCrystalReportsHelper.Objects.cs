@@ -29,12 +29,10 @@
 
 using System;
 using System.Collections.Generic;
-using System.Data;
-using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
 using CrystalDecisions.CrystalReports.Engine;
-using CrystalDecisions.Shared;
 using Import.CrystalReports.Formulas;
 using Stimulsoft.Report.Components;
 using Stimulsoft.Report.Dictionary;
@@ -49,8 +47,6 @@ namespace Import.CrystalReports
     public sealed partial class StiCrystalReportsHelper
     {
         #region Consts.Objects
-        private static readonly Regex RenderedPicture = new Regex(
-            "<div id=\"([^\"]+)\"[^>]*>\\s*<img [^>]*src=\"([^\"]+)\"", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         /// <summary>
         /// Marks a special field in the text of a text object; a control character never comes in a report.
@@ -60,11 +56,68 @@ namespace Import.CrystalReports
 
         #region Fields.Objects
         private ReportDocument mainDocument;
-        private Dictionary<string, byte[]> renderedPictures;
+        private StiCrystalPictureReader pictureReader;
         private string pictureSubreport;
         #endregion
 
+        #region Properties.Objects
+        internal int RasImageCount { get; private set; }
+
+        internal int FallbackImageCount { get; private set; }
+        #endregion
+
         #region Methods.Objects
+        /// <summary>
+        /// PictureData contains a packed DIB. StiImage needs the BMP file header as well.
+        /// The palette and bit masks precede the pixels and are part of the DIB.
+        /// </summary>
+        private static byte[] GetPictureBytes(Ras.ISCRPictureObject picture)
+        {
+            byte[] data;
+            try
+            {
+                data = picture?.PictureData?.ByteArray;
+            }
+            catch (COMException)
+            {
+                return null;
+            }
+
+            if (data == null || data.Length < 14)
+                return null;
+
+            if (data[0] == 'B' && data[1] == 'M')
+                return data;
+
+            if (data.Length < 40)
+                return null;
+
+            var size = BitConverter.ToInt32(data, 0);
+            if (size != 40 && size != 52 && size != 56 && size != 108 && size != 124)
+                return null;
+
+            var depth = BitConverter.ToUInt16(data, 14);
+            var compression = BitConverter.ToUInt32(data, 16);
+            var colors = BitConverter.ToUInt32(data, 32);
+            if (colors == 0 && (depth == 1 || depth == 4 || depth == 8))
+                colors = 1u << depth;
+
+            var offset = size + colors * 4L;
+            if (size == 40 && (compression == 3 || compression == 6))
+                offset += compression == 3 ? 12 : 16;
+
+            if (offset >= data.Length)
+                return null;
+
+            var bytes = new byte[checked(14 + data.Length)];
+            bytes[0] = (byte)'B';
+            bytes[1] = (byte)'M';
+            BitConverter.GetBytes(bytes.Length).CopyTo(bytes, 2);
+            BitConverter.GetBytes(14 + (int)offset).CopyTo(bytes, 10);
+            Buffer.BlockCopy(data, 0, bytes, 14, data.Length);
+            return bytes;
+        }
+
         /// <summary>
         /// A picture keeps its image in the report; Crystal stretches it to the frame of the object. The formula
         /// of the graphic location becomes the URL of the image.
@@ -74,9 +127,21 @@ namespace Import.CrystalReports
             image.Stretch = true;
 
             var picture = GetRasReportObject(obj) as Ras.ISCRPictureObject;
-            var bytes = picture?.PictureData?.ByteArray;
-            if (bytes == null || bytes.Length == 0)
-                bytes = GetRenderedPicture(obj.Name);
+            var bytes = GetPictureBytes(picture);
+            if (bytes != null)
+            {
+                RasImageCount++;
+            }
+            else
+            {
+                if (pictureReader == null)
+                    pictureReader = new StiCrystalPictureReader();
+
+                bytes = pictureReader.Get(mainDocument.FileName, pictureSubreport, obj.Name);
+
+                if (bytes?.Length > 0)
+                    FallbackImageCount++;
+            }
 
             if (bytes != null && bytes.Length > 0)
                 image.ImageBytes = bytes;
@@ -94,186 +159,6 @@ namespace Import.CrystalReports
 
             if (image.ImageBytes == null && string.IsNullOrWhiteSpace(location))
                 warningList.Add(StiWarning.GetWarningPicture(obj.Name));
-        }
-
-        /// <summary>
-        /// Returns the image of a picture object as Crystal renders it. The in-process RAS doesn't give the data of
-        /// the pictures, so a copy of the report is exported to HTML once, on tables with one empty row, and the PNG
-        /// files are taken by the identifiers of their blocks, which are the names of the objects. The images have
-        /// the size of the objects on the screen, not the original resolution.
-        /// </summary>
-        private byte[] GetRenderedPicture(string name)
-        {
-            if (renderedPictures == null)
-                renderedPictures = RenderPictures();
-
-            byte[] bytes;
-            return renderedPictures.TryGetValue(name, out bytes) ? bytes : null;
-        }
-
-        private Dictionary<string, byte[]> RenderPictures()
-        {
-            var pictures = new Dictionary<string, byte[]>();
-            var path = mainDocument?.FilePath;
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
-                return pictures;
-
-            var folder = Path.Combine(Path.GetTempPath(), "StiCrystalPictures" + Guid.NewGuid().ToString("N"));
-            var copy = new ReportDocument();
-            try
-            {
-                copy.Load(path);
-                SetEmptyData(copy);
-                foreach (ReportDocument subreport in copy.Subreports)
-                {
-                    SetEmptyData(subreport);
-                }
-
-                SetEmptyParameters(copy);
-
-                Directory.CreateDirectory(folder);
-                var html = Path.Combine(folder, "report.htm");
-                copy.Export(new ExportOptions
-                {
-                    ExportFormatType = ExportFormatType.HTML40,
-                    ExportDestinationType = ExportDestinationType.DiskFile,
-                    DestinationOptions = new DiskFileDestinationOptions { DiskFileName = html },
-                    FormatOptions = new HTMLFormatOptions
-                    {
-                        HTMLBaseFolderName = folder,
-                        HTMLFileName = "report.htm",
-                        HTMLEnableSeparatedPages = false,
-                        HTMLHasPageNavigator = false
-                    }
-                });
-
-                ReadRenderedPictures(folder, pictures);
-            }
-            catch (Exception e)
-            {
-                warningList.Add(new StiWarning("Pictures: the images can't be rendered by Crystal", e.Message));
-            }
-            finally
-            {
-                copy.Close();
-                if (Directory.Exists(folder))
-                    Directory.Delete(folder, true);
-            }
-
-            return pictures;
-        }
-
-        /// <summary>
-        /// Every table gets one row of the default values, so the sections print without a database.
-        /// </summary>
-        private static void SetEmptyData(ReportDocument report)
-        {
-            foreach (Table table in report.Database.Tables)
-            {
-                var dataTable = new DataTable(table.Name);
-                foreach (DatabaseFieldDefinition field in table.Fields)
-                {
-                    if (!dataTable.Columns.Contains(field.Name))
-                        dataTable.Columns.Add(field.Name, ConvertType(field.ValueType));
-                }
-
-                var row = dataTable.NewRow();
-                foreach (DataColumn column in dataTable.Columns)
-                {
-                    row[column] = GetEmptyValue(column.DataType);
-                }
-
-                dataTable.Rows.Add(row);
-                table.SetDataSource(dataTable);
-            }
-        }
-
-        /// <summary>
-        /// The value of a field of the empty row: not an empty string and not zero, because the conditions like
-        /// "the field is empty" usually hide the sections.
-        /// </summary>
-        private static object GetEmptyValue(Type type)
-        {
-            if (type == typeof(string))
-                return "1";
-
-            if (type == typeof(DateTime))
-                return DateTime.Today;
-
-            if (type == typeof(bool))
-                return false;
-
-            if (type.IsValueType)
-                return System.Convert.ChangeType(1, type);
-
-            return DBNull.Value;
-        }
-
-        /// <summary>
-        /// Every parameter of the main report gets its first default value or a simple value of its type, so
-        /// the export doesn't stop for a missing value.
-        /// </summary>
-        private static void SetEmptyParameters(ReportDocument report)
-        {
-            foreach (ParameterFieldDefinition parameter in report.DataDefinition.ParameterFields)
-            {
-                if (!string.IsNullOrEmpty(parameter.ReportName))
-                    continue;
-
-                object value;
-                var defaultValue = parameter.DefaultValues.Count > 0
-                    ? parameter.DefaultValues[0] as ParameterDiscreteValue
-                    : null;
-
-                if (defaultValue != null)
-                    value = defaultValue.Value;
-
-                else
-                    value = GetEmptyParameterValue(parameter.ParameterValueKind);
-
-                if (parameter.DiscreteOrRangeKind == DiscreteOrRangeKind.RangeValue)
-                    value = new ParameterRangeValue { StartValue = value, EndValue = value };
-
-                report.SetParameterValue(parameter.Name, value);
-            }
-        }
-
-        private static object GetEmptyParameterValue(ParameterValueKind kind)
-        {
-            switch (kind)
-            {
-                case ParameterValueKind.BooleanParameter:
-                    return true;
-
-                case ParameterValueKind.NumberParameter:
-                case ParameterValueKind.CurrencyParameter:
-                    return 1d;
-
-                case ParameterValueKind.DateParameter:
-                case ParameterValueKind.DateTimeParameter:
-                    return DateTime.Today;
-
-                default:
-                    return "1";
-            }
-        }
-
-        /// <summary>
-        /// Reads the images of the export: a block div id="Picture1" contains the img of the picture.
-        /// </summary>
-        private static void ReadRenderedPictures(string folder, Dictionary<string, byte[]> pictures)
-        {
-            foreach (var file in Directory.GetFiles(folder, "*.htm*", SearchOption.AllDirectories))
-            {
-                var html = File.ReadAllText(file);
-                foreach (Match match in RenderedPicture.Matches(html))
-                {
-                    var name = match.Groups[1].Value;
-                    var image = Path.Combine(Path.GetDirectoryName(file), match.Groups[2].Value.Replace('/', '\\'));
-                    if (!pictures.ContainsKey(name) && File.Exists(image))
-                        pictures[name] = File.ReadAllBytes(image);
-                }
-            }
         }
 
         /// <summary>

@@ -307,6 +307,8 @@ namespace Import.CrystalReports
                 log = new StiNullTreeLog();
 
             IsPartial = false;
+            RasImageCount = 0;
+            FallbackImageCount = 0;
             warningList.Clear();
             this.usePrimitives = usePrimitives;
             this.mainDocument = crystalReport;
@@ -371,6 +373,8 @@ namespace Import.CrystalReports
             }
             finally
             {
+                pictureReader?.Dispose();
+                pictureReader = null;
                 ReleaseRasPage();
                 rasClient = null;
                 mainDocument = null;
