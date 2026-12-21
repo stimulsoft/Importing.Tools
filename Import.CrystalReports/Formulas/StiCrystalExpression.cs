@@ -65,6 +65,11 @@ namespace Import.CrystalReports.Formulas
         public bool? IsCurrency { get; set; }
 
         /// <summary>
+        /// True when at least one branch returns a power outside the decimal range.
+        /// </summary>
+        internal bool HasWidePower { get; set; }
+
+        /// <summary>
         /// The name of the variable of the dictionary: for a global variable it is the name to assign,
         /// for an assignment it is the assigned variable.
         /// </summary>

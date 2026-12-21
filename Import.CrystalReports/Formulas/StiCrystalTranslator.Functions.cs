@@ -894,10 +894,10 @@ namespace Import.CrystalReports.Formulas
 
                 case "round":
                     if (args.Count == 1)
-                        return Call("Round", RoundType(args[0]), Coerce(args[0], RoundType(args[0])));
+                        return Call("Round", RoundType(args[0]), GetRoundingArgument(args[0]));
 
                     if (args.Count == 2)
-                        return Call("Round", RoundType(args[0]), Coerce(args[0], RoundType(args[0])),
+                        return Call("Round", RoundType(args[0]), GetRoundingArgument(args[0]),
                             Coerce(args[1], typeof(int)));
 
                     break;
@@ -905,13 +905,13 @@ namespace Import.CrystalReports.Formulas
                 case "truncate":
                 case "fix":
                     if (args.Count == 1)
-                        return Call("Math.Truncate", RoundType(args[0]), Coerce(args[0], RoundType(args[0])));
+                        return Call("Math.Truncate", RoundType(args[0]), GetRoundingArgument(args[0]));
 
                     break;
 
                 case "int":
                     if (args.Count == 1)
-                        return Call("Math.Floor", RoundType(args[0]), Coerce(args[0], RoundType(args[0])));
+                        return Call("Math.Floor", RoundType(args[0]), GetRoundingArgument(args[0]));
 
                     break;
 
@@ -950,6 +950,15 @@ namespace Import.CrystalReports.Formulas
             }
 
             return null;
+        }
+
+        // Integer literals match the decimal and double overloads equally well in generated C# (G3360).
+        private static StiCrystalExpression GetRoundingArgument(StiCrystalExpression value)
+        {
+            if (IsInteger(value.Type))
+                return new StiCrystalExpression($"(double){value.ToOperand()}", typeof(double));
+
+            return Coerce(value, RoundType(value));
         }
 
         private static Type RoundType(StiCrystalExpression value)

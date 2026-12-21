@@ -442,6 +442,7 @@ namespace Import.CrystalReports.Formulas
             return new StiCrystalExpression("(" + value.Code + ")", value.Type, isAtomic: true)
             {
                 Reference = value.Reference,
+                HasWidePower = value.HasWidePower,
                 Literal = value.Literal
             };
         }
@@ -611,6 +612,9 @@ namespace Import.CrystalReports.Formulas
 
         private StiCrystalExpression TranslateUnary(StiCrystalNode node)
         {
+            if (node.Text == "-" && TryGetWidePower(node.Children[0], true, out var power))
+                return power;
+
             var operand = TranslateNode(node.Children[0]);
             switch (node.Text)
             {
@@ -633,6 +637,39 @@ namespace Import.CrystalReports.Formulas
             }
 
             throw new StiCrystalFormulaException($"The operator {node.Text} is not supported", node.Position);
+        }
+
+        /// <summary>
+        /// The interpreter converts operands of negation to decimal. For a constant power outside that
+        /// range, preserve the sign in the parsed floating point literal.
+        /// </summary>
+        private static bool TryGetWidePower(StiCrystalNode node, bool negative, out StiCrystalExpression result)
+        {
+            result = null;
+
+            if (node.Kind != StiCrystalNodeKind.Binary || node.Text != "^" ||
+                node.Children.Any(child => child.Kind != StiCrystalNodeKind.Number))
+                return false;
+
+            var culture = CultureInfo.InvariantCulture;
+            if (!double.TryParse(node.Children[0].Text, NumberStyles.Float, culture, out var number) ||
+                !double.TryParse(node.Children[1].Text, NumberStyles.Float, culture, out var exponent))
+                throw new StiCrystalFormulaException("Number out of range", node.Position);
+
+            var value = Math.Pow(number, exponent);
+
+            if (value < (double)decimal.MaxValue)
+                return false;
+
+            if (double.IsInfinity(value))
+                throw new StiCrystalFormulaException("The power exceeds the range of a number", node.Position);
+
+            var literal = (negative ? -value : value).ToString("R", CultureInfo.InvariantCulture);
+            result = new StiCrystalExpression($"ParseDouble({ToCSharpString(literal)})", typeof(double), isAtomic: true)
+            {
+                HasWidePower = true
+            };
+            return true;
         }
 
         private StiCrystalExpression TranslateBinary(StiCrystalNode node)
@@ -716,6 +753,9 @@ namespace Import.CrystalReports.Formulas
                     return TranslateArithmetic("%", left, right, node);
 
                 case "^":
+                    if (TryGetWidePower(node, false, out var power))
+                        return power;
+
                     RequireNumber(left, node);
                     RequireNumber(right, node);
                     var code = $"Math.Pow({Coerce(left, typeof(double)).Code}, {Coerce(right, typeof(double)).Code})";
@@ -847,6 +887,18 @@ namespace Import.CrystalReports.Formulas
 
             if (IsNumber(left.Type) && IsNumber(right.Type))
             {
+                // The interpreter also narrows both operands of comparisons to decimal.
+                if (left.HasWidePower || right.HasWidePower)
+                {
+                    if (right.Code == "0")
+                        return new StiCrystalExpression($"Math.Sign({left.Code}) {csharpOp} 0", typeof(bool));
+
+                    if (left.Code == "0")
+                        return new StiCrystalExpression($"0 {csharpOp} Math.Sign({right.Code})", typeof(bool));
+
+                    throw new StiCrystalFormulaException("This comparison exceeds the decimal range", node.Position);
+                }
+
                 var type = GetCommonNumberType(left.Type, right.Type);
                 return new StiCrystalExpression(
                     $"{Coerce(left, type).ToOperand()} {csharpOp} {Coerce(right, type).ToOperand()}", typeof(bool));
@@ -1174,6 +1226,7 @@ namespace Import.CrystalReports.Formulas
             var code = $"{condition.ToOperand()} ? {thenCoerced.ToOperand()} : " + elseCoerced.ToOperand();
             return new StiCrystalExpression(code, type)
             {
+                HasWidePower = thenCoerced.HasWidePower || elseCoerced.HasWidePower,
                 IsCurrency = type == typeof(decimal) ? IsCurrency(thenCoerced) || IsCurrency(elseCoerced) : (bool?)null
             };
         }
@@ -1297,7 +1350,9 @@ namespace Import.CrystalReports.Formulas
                 return first.Type;
 
             if (IsNumber(first.Type) && IsNumber(second.Type))
-                return GetCommonNumberType(first.Type, second.Type);
+                return first.HasWidePower || second.HasWidePower
+                    ? typeof(double)
+                    : GetCommonNumberType(first.Type, second.Type);
 
             if (IsDate(first.Type) && IsDate(second.Type))
                 return typeof(DateTime);

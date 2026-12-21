@@ -35,7 +35,7 @@ namespace Import.CrystalReports.Formulas
 {
     /// <summary>
     /// Builds the syntax tree of a formula in Crystal syntax by recursive descent. The precedence of the operators
-    /// from the highest to the lowest: negation, ^, * / %, \, mod, + - &amp;, ranges, comparisons and in, like,
+    /// from the highest to the lowest: ^, negation, * / %, \, mod, + - &amp;, ranges, comparisons and in, like,
     /// startswith, not, and, or, xor, eqv, imp. If, Select and the assignment have the lowest precedence.
     /// </summary>
     public partial class StiCrystalParser
@@ -468,12 +468,12 @@ namespace Import.CrystalReports.Formulas
 
         private StiCrystalNode ParseMultiplicative()
         {
-            var left = ParsePower();
+            var left = ParseUnary();
             while (Current.IsOperator("*") || Current.IsOperator("/") || Current.IsOperator("%"))
             {
                 var token = Current;
                 index++;
-                left = new StiCrystalNode(StiCrystalNodeKind.Binary, token.Text, token.Position, left, ParsePower());
+                left = new StiCrystalNode(StiCrystalNodeKind.Binary, token.Text, token.Position, left, ParseUnary());
             }
 
             return left;
@@ -481,27 +481,29 @@ namespace Import.CrystalReports.Formulas
 
         private StiCrystalNode ParsePower()
         {
-            var left = ParseUnary();
+            var left = ParsePostfix();
             while (Current.IsOperator("^"))
             {
                 var position = Current.Position;
                 index++;
-                left = new StiCrystalNode(StiCrystalNodeKind.Binary, "^", position, left, ParseUnary());
+                left = new StiCrystalNode(StiCrystalNodeKind.Binary, "^", position, left,
+                    ParseUnary(allowPower: false));
             }
 
             return left;
         }
 
-        private StiCrystalNode ParseUnary()
+        private StiCrystalNode ParseUnary(bool allowPower = true)
         {
             if (Current.IsOperator("-") || Current.IsOperator("+") || Current.IsOperator("$"))
             {
                 var token = Current;
                 index++;
-                return new StiCrystalNode(StiCrystalNodeKind.Unary, token.Text, token.Position, ParseUnary());
+                return new StiCrystalNode(StiCrystalNodeKind.Unary, token.Text, token.Position,
+                    ParseUnary(allowPower: allowPower));
             }
 
-            return ParsePostfix();
+            return allowPower ? ParsePower() : ParsePostfix();
         }
 
         private StiCrystalNode ParsePostfix()
