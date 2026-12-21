@@ -31,6 +31,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using CrystalDecisions.CrystalReports.Engine;
 using Stimulsoft.Base.Drawing;
@@ -130,6 +131,10 @@ namespace Import.CrystalReports
                 definition.ChartType != Ras.CrChartTypeEnum.crChartTypeGroup)
                 return SkipChart(obj, definition.ChartType.ToString());
 
+            var fields = GetChartFields(definition, obj.Name);
+            if (fields.Count == 0)
+                return SkipChart(obj, "Chart without accessible values");
+
             var styleType = rasChart.ChartStyle?.Type ?? Ras.CrChartStyleTypeEnum.crChartStyleTypeBar;
             if (CreateChartSeries(styleType) == null)
                 return SkipChart(obj, styleType.ToString());
@@ -173,7 +178,7 @@ namespace Import.CrystalReports
             else
             {
                 var conditions = definition.ConditionFields.Cast<RasData.ISCRField>().ToList();
-                var period = GetChartPeriod(definition);
+                var period = GetChartPeriod(fields);
 
                 for (var index = 0; index < conditions.Count && index < 2; index++)
                 {
@@ -202,7 +207,7 @@ namespace Import.CrystalReports
             #region Values
             var pointValueCount = GetPointValueCount(styleType);
             var values = new List<StiCrystalChartValue>();
-            foreach (RasData.ISCRField field in definition.DataFields)
+            foreach (var field in fields)
             {
                 var value = GetChartValue(field, isRecordChart);
                 if (value == null)
@@ -457,12 +462,39 @@ namespace Import.CrystalReports
             }
         }
 
+        private List<RasData.ISCRField> GetChartFields(Ras.ISCRChartDefinition definition, string name)
+        {
+            var fields = new List<RasData.ISCRField>();
+            if (definition.DataFields == null)
+                return fields;
+
+            foreach (RasData.ISCRField field in definition.DataFields)
+            {
+                try
+                {
+                    if (!string.IsNullOrEmpty(field?.FormulaForm))
+                    {
+                        fields.Add(field);
+                        continue;
+                    }
+                }
+                catch (Exception ex) when (ex is NullReferenceException || ex is COMException)
+                {
+                    // In SP41 the FormulaForm getter itself can fail for a percentile (G1596, G1624).
+                }
+
+                warningList.Add(StiWarning.GetWarningObject(name, "A chart value without a formula"));
+            }
+
+            return fields;
+        }
+
         /// <summary>
         /// The period of a chart on a date: the summaries name it, like Sum ({Orders.Amount}, {Orders.Date}, "daily").
         /// </summary>
-        private static RasData.CrDateConditionEnum? GetChartPeriod(Ras.ISCRChartDefinition definition)
+        private static RasData.CrDateConditionEnum? GetChartPeriod(IEnumerable<RasData.ISCRField> fields)
         {
-            foreach (RasData.ISCRField field in definition.DataFields)
+            foreach (var field in fields)
             {
                 var period = GetGroupNameCondition(field.FormulaForm);
                 if (period != null)
