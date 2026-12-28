@@ -1,46 +1,50 @@
-# Crystal Reports importing tool
+# SAP Crystal Reports to Stimulsoft Reports Converter
 
-The utility converts the Crystal Reports templates (.rpt-files) to the Stimulsoft Reports report templates format (.mrt-files). The tool is supplied as the C# source code only and requires referencing of some Crystal Reports runtime libraries in order to be built successfully in Visual Studio 2010, .NET Framework 4.0 or higher. Please download the archive from the link below, unzip it and open in the Visual Studio. The project will be built successfully, once all the required dll libraries are referenced and found in Visual Studio.
+Convert SAP Crystal Reports report templates to Stimulsoft Reports (`.mrt`).
 
-The project was created in a way that all the required assemblies would be automatically taken from the GAC (Global Assembly Cache). If Stimulsoft Reports dlls are not in the GAC, then the references to Stimulsoft.Base.dll  and  Stimulsoft.Report.dll must be added manually.
+## Input formats
 
-The Crystal Reports report templates’ file format is a proprietary format. Therefore, the tool requires some Crystal Reports special managed assemblies. The tool interacts with these assemblies via some special Crystal Reports interfaces for the special Visual Studio managed dlls.
+`.rpt`. The installed SAP Crystal Reports runtime determines which files the utility can open.
 
-These assemblies are not always installed in the system together with Crystal Reports, usually the additional and an official installation of these assemblies is required in order for them to work correctly with the import tool.
+## Convert and open in the WinForms Report Designer
 
-For example, for Crystal Reports 2013 the Support Pack (developer version for VS: Updates & Runtime) is required and needs to be installed first, and only after that the import tool will be built successfully.
+1. Run the standalone converter using the steps below.
+2. Select the input file and output `.mrt` path, then click **Convert**.
+3. Open the saved `.mrt` through **File → Open** and preview the report.
 
-The current Crystal Reports version requires the additional installation of the ‘SAP Crystal Reports runtime engine’ (32 bit or 64 bit). The automatic installer will copy the required assemblies to the GAC. But this installer must be downloaded separately, it is not a part of the standard Crystal Reports installation package.
+## Build and run from source
 
-The project uses the following Crystal Reports assemblies:
-* CrystalDecisions.CrystalReports.Engine
-* CrystalDecisions.ReportAppServer.DataDefModel
-* CrystalDecisions.ReportAppServer.ReportDefModel
-* CrystalDecisions.Shared
-* CrystalDecisions.Web
-* CrystalDecisions.Windows.Forms
+1. On Windows, install Visual Studio with the **.NET desktop development** workload and the **.NET Framework 4.8 targeting pack**.
+2. Install SAP Crystal Reports, developer version for Visual Studio, using a support pack compatible with your Visual Studio version. Resolve the project's `CrystalDecisions.*` references from that SDK. The project looks under `libs` for these assemblies. Use matching SDK assemblies and keep the SDK and runtime versions aligned.
+3. On the machine running the utility, use the installed SAP runtime that matches the process architecture. For example, build for `x64` with the 64-bit runtime. For `x86`, verify that the SAP support pack still supplies a 32-bit runtime.
+4. Open [`Import.CrystalReports.sln`](../Import.CrystalReports.sln) and restore the solution's NuGet packages. The project references `Stimulsoft.LibExcel 2026.2.1`, `Stimulsoft.Reports.Engine 2026.2.4`, `Stimulsoft.Svg 2026.2.4`.
+5. Set `Import.CrystalReports` as the startup project, build, and run it. Select the source and output paths, then click **Convert**.
 
-These assemblies are not included with the tool. The packages will not work if they are just referenced and copied to the project without the proper installation by the Crystal Reports’ official installer first.
+## C# example
 
-## Please find the explanation of the required installations
+Use this snippet inside the converter project, with the conversion statements in a method. The example uses the project's report loader and the SAP runtime.
 
-Operational system | Platform Target, CPU | Installation package requirements
------------------- | -------------------- | ---------------------------------
-Windows x32 | Any CPU | SAP Crystal Reports runtime engine 32 bit
-Windows x64 | Any CPU | SAP Crystal Reports runtime engine 64 bit
-Windows x64 + runtime engine x32bit | X86 | not required
-Windows x64 + runtime engine x32bit | Any CPU | SAP Crystal Reports runtime engine 64 bit
+```csharp
+using Import.CrystalReports;
 
-## The above mentioned installers can be downloaded using the following links
+using (var source = StiCrystalReportsHelper.OpenReport("report.rpt"))
+using (var report = new StiCrystalReportsHelper().Convert(source))
+{
+    report.Save("report.mrt");
+}
+```
 
-http://www.crystalreports.com/crvs/confirm/
-http://downloads.businessobjects.com/akdlm/cr4vs2010/CRforVS_redist_install_32bit_13_0_20.zip
-http://downloads.businessobjects.com/akdlm/cr4vs2010/CRforVS_redist_install_64bit_13_0_20.zip
+## Conversion coverage
 
-Please read more about the requirements of those additional installations in the official reply from the Crystal Reports:
+The utility can save a partial report. Review the conversion warnings, especially for formulas, summaries, and running totals. Reconnect data sources as needed and compare the rendered result with the original.
 
-https://archive.sap.com/discussions/thread/3675145
+## Troubleshooting
 
-## Run Crystal Reports on client machine without install runtime package?
+If loading fails, check that the SAP SDK references resolve and that the installed runtime matches the process architecture. If package references fail to resolve, restore NuGet packages from the repository root solution for this converter. Install the runtime through SAP's installer so its native components are registered.
 
-No, the only way to make your app work is to run one of the redist packages on the user’s PC. We don't support nor do we have a way to manually deploy the runtime. Too many Registry entries and registering of the dll's in order to do this manually.
+## Links
+
+- [Migrate from Crystal Reports](https://www.stimulsoft.com/en/solutions/crystal-reports)
+- [SAP SDK and runtime downloads](https://help.sap.com/docs/support_content/crystalreports/3354091173.html)
+- [Stimulsoft Report Designer import guide](https://docs.stimulsoft.com/Stimulsoft.Reports.Dashboards.User.Manual/Reports_Designer/File_Menu/Open.html)
+- [Stimulsoft Forum](https://forum.stimulsoft.com/)
