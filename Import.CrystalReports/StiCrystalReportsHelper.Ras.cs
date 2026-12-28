@@ -52,7 +52,7 @@ namespace Import.CrystalReports
         /// Ask for embedded bitmaps at open time. Older reports can still be opened by the Engine loader
         /// when the local RAS server rejects the request for images.
         /// </summary>
-        internal static ReportDocument OpenReport(string path)
+        public static ReportDocument OpenReport(string path)
         {
             var report = new ReportDocument();
             try
